@@ -1,15 +1,6 @@
 name: Backup FantaPapa (cifrato)
 on:
   workflow_dispatch:
-    inputs:
-      account_id:
-        description: Cloudflare Account ID (32 caratteri)
-        required: true
-        type: string
-      database_id:
-        description: ID del database fantapapa-db (UUID)
-        required: true
-        type: string
 permissions:
   contents: read
 jobs:
@@ -26,8 +17,8 @@ jobs:
         env:
           CF_TOKEN: ${{ secrets.CLOUDFLARE_BACKUP_TOKEN }}
           BACKUP_PASSWORD: ${{ secrets.FANTAPAPA_BACKUP_PASSWORD }}
-          ACCOUNT_ID: ${{ inputs.account_id }}
-          DATABASE_ID: ${{ inputs.database_id }}
+          ACCOUNT_ID: 871752baba760aa7d082958767908bcf
+          DATABASE_ID: 74b2f3ed-635b-401b-ac20-9279d6aa3e9e
         run: |
           set -euo pipefail
           umask 077
