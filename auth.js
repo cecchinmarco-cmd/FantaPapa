@@ -237,7 +237,12 @@ function calculateSheetProgressCore(p,votes){
  for(const k of roles){const bench=c.reserve[k],incoming=bench.find(id=>first.has(id)&&!started(id))||bench.find(started)||bench[0];if(!incoming)continue;reserveIds.push(incoming);const replace=c.xi[k].filter(id=>!must.has(id)).sort((a,b)=>fv[a]-fv[b])[0];if(replace&&fv[incoming]>fv[replace])changes.push({incoming,replace,gain:fv[incoming]-fv[replace]})}
  if(!allKnown){
  const finalIds=guaranteedPartialIds(p,votes);
- return {initial:initialIds.length,final:finalIds.length,initialTotal:sum(initialIds),finalTotal:sum(finalIds),votes:fv,initialIds,finalIds,reserveIds,provisional:true,allKnown:false};
+ // The provisional XI must show improvements already achieved, while FIN remains
+ // reserved for players guaranteed across the remaining possible outcomes.
+ const provisionalChanges=changes.slice().sort((a,b)=>b.gain-a.gain).slice(0,2);
+ const currentIds=initialIds.map(id=>provisionalChanges.find(x=>x.replace===id)?.incoming||id);
+
+ return {initial:initialIds.length,final:finalIds.length,initialTotal:sum(initialIds),finalTotal:sum(finalIds),votes:fv,initialIds,finalIds,reserveIds,currentIds,currentTotal:sum(currentIds),currentChanges:provisionalChanges,provisional:true,allKnown:false};
  }
  changes.sort((a,b)=>b.gain-a.gain);const finalIds=initialIds.map(id=>changes.slice(0,2).find(c=>c.replace===id)?.incoming||id);
  return {initial:initialIds.length,final:finalIds.length,initialTotal:sum(initialIds),finalTotal:sum(finalIds),votes:fv,initialIds,finalIds,reserveIds,provisional:true,allKnown:true};
