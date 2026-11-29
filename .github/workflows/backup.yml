@@ -1,0 +1,76 @@
+name: Backup FantaPapa (cifrato)
+on:
+  workflow_dispatch:
+    inputs:
+      account_id:
+        description: Cloudflare Account ID (32 caratteri)
+        required: true
+        type: string
+      database_id:
+        description: ID del database fantapapa-db (UUID)
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  backup:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Esporta e cifra senza pubblicare dati in chiaro
+        shell: bash
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_BACKUP_TOKEN }}
+          BACKUP_PASSWORD: ${{ secrets.FANTAPAPA_BACKUP_PASSWORD }}
+          ACCOUNT_ID: ${{ inputs.account_id }}
+          DATABASE_ID: ${{ inputs.database_id }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "${#BACKUP_PASSWORD}" -ge 24 || { echo "Password di backup assente o troppo corta"; exit 1; }
+          test -n "$CF_TOKEN"
+          [[ "$ACCOUNT_ID" =~ ^[a-fA-F0-9]{32}$ ]]
+          [[ "$DATABASE_ID" =~ ^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$ ]]
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          url="https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/d1/database/$DATABASE_ID"
+          # Verifica il nome prima di esportare.
+          curl -fsS -H "Authorization: Bearer $CF_TOKEN" "$url" > "$work/info.json"
+          jq -e '.success == true and .result.name == "fantapapa-db"' "$work/info.json" >/dev/null
+          body='{"output_format":"polling"}'
+          for i in $(seq 1 90); do
+            curl -fsS -X POST -H "Authorization: Bearer $CF_TOKEN" -H 'Content-Type: application/json' --data "$body" "$url/export" > "$work/response.json"
+            jq -e '.success == true' "$work/response.json" >/dev/null
+            status=$(jq -r '.result.status' "$work/response.json")
+            if [[ "$status" == complete ]]; then
+              signed=$(jq -er '.result.result.signed_url' "$work/response.json")
+              curl -fsS --proto '=https' "$signed" -o "$work/database.sql"
+              break
+            fi
+            [[ "$status" != error ]]
+            bookmark=$(jq -er '.result.at_bookmark' "$work/response.json")
+            body=$(jq -nc --arg b "$bookmark" '{output_format:"polling",current_bookmark:$b}')
+            sleep 3
+          done
+          test -s "$work/database.sql"
+          grep -qi 'CREATE TABLE' "$work/database.sql"
+          grep -qi 'INSERT INTO' "$work/database.sql"
+          git archive --format=zip --output="$work/codice.zip" HEAD
+          git rev-parse HEAD > "$work/commit.txt"
+          cd "$work"
+          sha256sum database.sql codice.zip > SHA256SUMS.txt
+          mkdir -p "$RUNNER_TEMP/fantapapa-encrypted"
+          out="$RUNNER_TEMP/fantapapa-encrypted/FantaPapa-backup.7z"
+          7z a -t7z -mhe=on -p"$BACKUP_PASSWORD" "$out" database.sql codice.zip commit.txt SHA256SUMS.txt >/dev/null
+          7z t -p"$BACKUP_PASSWORD" "$out" >/dev/null
+          echo "Archivio cifrato creato e verificato."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FantaPapa-backup-cifrato
+          path: ${{ runner.temp }}/fantapapa-encrypted/FantaPapa-backup.7z
+          if-no-files-found: error
+          retention-days: 1
