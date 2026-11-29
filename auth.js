@@ -84,7 +84,13 @@ const ids=new Set(JSON.parse(row.payload).players.map(p=>p.id));if(d.season!=="2
 for(const p of d.players){if(!ids.delete(p.id)||!Array.isArray(p.history)||p.history.length!==d.through||!p.history.every(q=>q===null||(Array.isArray(q)&&q.length===3&&["T","S","-"].includes(q[0])&&(q[1]===null||Number.isFinite(q[1]))&&(q[2]===null||Number.isFinite(q[2])))))return json({error:"Dati non validi"},400)}
 if(d.completedThrough!==undefined&&(!Number.isInteger(d.completedThrough)||d.completedThrough<0||d.completedThrough>d.through))return json({error:"Giornate concluse non valide o dati incompleti"},400);
 if(d.completedThrough===undefined){const previous=await db.prepare("SELECT payload FROM fp_daily_stats WHERE id=1").first();d.completedThrough=Math.min(d.through,previous?completedStatsThrough(JSON.parse(previous.payload)):12);}
-await db.batch([db.prepare("INSERT INTO fp_daily_stats VALUES (1,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated=excluded.updated").bind(JSON.stringify(d),Date.now()),db.prepare("INSERT INTO fp_audit(actor,action,detail,created) VALUES (?,?,?,?)").bind(u.username,"stats_import","G1-G"+d.through,Date.now())]);return json({ok:true,count:200,through:d.through,completedThrough:completedStatsThrough(d)});
+const eventWrites=[];
+if(d.eventsByDay!==undefined){const source=d.eventsByDay,allowed=new Set(d.players.map(p=>String(p.id)));if(!source||typeof source!=="object"||Array.isArray(source))return json({error:"Eventi non validi"},400);await eventSchema(db);
+for(const [dayKey,players] of Object.entries(source)){const n=Number(dayKey);if(!Number.isInteger(n)||n<12||n>d.through||!players||typeof players!=="object"||Array.isArray(players))return json({error:"Giornata eventi non valida"},400);
+const packed={};for(const [id,e] of Object.entries(players)){if(!allowed.has(id)||!e||typeof e!=="object"||Array.isArray(e)||Object.keys(e).some(k=>!pdfEventFields.includes(k)||!Number.isInteger(e[k])||e[k]<0||e[k]>20)||((e.penaltiesScored??0)>(e.goals??0)))return json({error:"Bonus/malus non validi"},400);packed[id]=pdfEventFields.map(k=>e[k]??null);}
+eventWrites.push(db.prepare("INSERT INTO fp_daily_events(day,payload,updated) VALUES (?,?,?) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload,updated=excluded.updated").bind(n,JSON.stringify(packed),Date.now()));}
+delete d.eventsByDay;}
+await db.batch([db.prepare("INSERT INTO fp_daily_stats VALUES (1,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated=excluded.updated").bind(JSON.stringify(d),Date.now()),db.prepare("INSERT INTO fp_audit(actor,action,detail,created) VALUES (?,?,?,?)").bind(u.username,"stats_import","G1-G"+d.through,Date.now()),...eventWrites]);return json({ok:true,count:200,through:d.through,completedThrough:completedStatsThrough(d)});
 }
 async function enrichStats(db,data,day){
 await db.prepare("CREATE TABLE IF NOT EXISTS fp_daily_stats (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, updated INTEGER NOT NULL)").run();
@@ -230,6 +236,20 @@ function guaranteedPartialIds(p,votes){
   common=common===null?ids:new Set([...common].filter(id=>ids.has(id)));if(!common.size)break;
  }return [...(common||[])];});
 }
+const pdfEventFields=["goals","assists","conceded","yellowCards","redCards","ownGoals","penaltiesMissed","penaltiesSaved","penaltiesScored"];
+const g13PdfEventSource="484998|Tomas|Bobcek|FRO|8|30000000\n205880|Marcus|Thuram|INT|8|20000000\n209737|Lautaro|Martinez|INT|7.5|11000000\n191794|Sandi|Lovric|UDI|7.5|10000000\n200439|Che|Adams|TOR|7|10000000\n449896|Gustav|Isaksen|LAZ|7|10000000\n581229|Petar|Sucic|INT|7|10000000\n497891|Oliver|Provstgaard|LAZ|7|10000000\n157008|Mattia|Zaccagni|LAZ|7|02000000\n245414|Nicolò|Zaniolo|UDI|7.5|01000000\n588118|Patrizio|Masini|FRO|7|01000000\n247099|Alessio|Zerbin|FRO|6.5|01000000\n561003|Gvidas|Gineitis|TOR|6|01000000\n171384|Nicolò|Barella|INT|7|00010000\n220238|Jurgen|Ekkelenkamp|UDI|7|00010000\n230843|-|Carlos Augusto|INT|6.5|00010000\n436416|Christos|Mandas|LAZ|7|00100000\n588403|Antoine|Hainaut|VEN|6.5|00010000\n449722|Jay|Idzes|SAS|6.5|00010000\n51940|David|De Gea|FIO|7|00100000\n235887|David|Neres|NAP|6|00010000\n62398|Nemanja|Matic|SAS|6|00010000\n499207|Ilario|Monterisi|FRO|6|00010000\n91990|Juan|Jesus|VEN|6|00010000\n219117|Jens|Odgaard|BOL|5.5|00010000\n617559|Nesta|Elphege|PAR|5.5|00010000\n489209|Nadir|Zortea|BOL|5.5|00010000\n543173|Albion|Rrahmani|VEN|5.5|00010000\n485066|Martin|Vitik|BOL|5.5|00010000\n451565|Saul|Coco|TOR|5|00010000\n449321|Enrico|Delprato|PAR|5|00010000\n624931|Alessandro|Marcandalli|GEN|5|00010000\n215983|Luca|Ranieri|FIO|5|00010000\n437784|Hans|Nicolussi Caviglia|PAR|5|00010000\n536474|Cher|Ndour|FIO|4.5|00010000\n201595|Lucas|Perri|TOR|6|00200000\n551128|Giovanni|Daffara|PAR|5.5|00300000\n184933|Justin|Bijlow|GEN|5.5|00400000";
+function normalizePdfEvents(e){
+ if(Array.isArray(e))e=Object.fromEntries(pdfEventFields.slice(0,e.length).map((k,i)=>[k,e[i]]));
+ if(!e||typeof e!=="object")return {};
+ const out={};for(const k of pdfEventFields){const v=e[k]??(k==="yellowCards"?e.yellow:k==="redCards"?e.red:undefined);if(Number.isInteger(v)&&v>=0&&v<=20)out[k]=v;}return out;
+}
+function g13PdfEvents(roster,daily){
+ const rows=g13PdfEventSource.split("\n").map(line=>{const [id,first,last,team,v,marks]=line.split("|");return {id,name:g13Name(first+" "+last),last:g13Name(last),team,v:Number(v),events:normalizePdfEvents([...marks].map(Number))}});
+ const hist=new Map((daily?.players||[]).map(p=>[String(p.id),p.history?.[12]])),out={};
+ for(const p of roster?.players||[]){const name=g13Name(p.name),id=String(p.id),byId=rows.filter(z=>z.id===id),exact=rows.filter(z=>z.name===name&&z.team===p.team),surname=rows.filter(z=>z.last===name&&z.team===p.team),c=byId.length?byId:exact.length?exact:surname,q=hist.get(id);
+ if(c.length===1&&Array.isArray(q)&&q[1]===c[0].v)out[id]=c[0].events;}
+ return out;
+}
 async function formationProgressApi(req,db){
  const u=await permissions(db,await session(req,db));if(!u||!u.views.includes("calendario")||req.method!=="GET")return json({error:"Non autorizzato"},403);
  const day=Number(new URL(req.url).searchParams.get("day"));if(!Number.isInteger(day)||day<1||day>21)return json({error:"Giornata non valida"},400);
@@ -241,7 +261,9 @@ async function formationProgressApi(req,db){
  if(before){for(const x of forms.results)if(u.level===3||u.collaborator||x.owner===u.username)progress[x.owner]=empty;return json({progress})}
  if(!cutoff)return json({progress});
  const d=await db.prepare("SELECT payload FROM fp_daily_stats WHERE id=1").first(),daily=d?JSON.parse(d.payload):null,map=new Map((daily?.players||[]).map(p=>[String(p.id),p.history?.[day+10]]));
- let matchEvents={};try{await eventSchema(db);const er=await db.prepare("SELECT payload FROM fp_daily_events WHERE day=?").bind(day+11).first();if(er)matchEvents=JSON.parse(er.payload)}catch{}
+ let matchEvents={};
+ if(day+11===13&&daily){const rr=await db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first();if(rr)matchEvents=g13PdfEvents(JSON.parse(rr.payload),daily);for(const imp of Object.values(daily.imports||{})){if(!Array.isArray(imp?.matched)||!String(imp.source||"").startsWith("players_stats-"))continue;for(const m of imp.matched){if(m.events&&matchEvents[String(m.id)]===undefined)matchEvents[String(m.id)]=normalizePdfEvents(m.events)}}}
+ try{await eventSchema(db);const er=await db.prepare("SELECT payload FROM fp_daily_events WHERE day=?").bind(day+11).first();if(er){for(const [id,e] of Object.entries(JSON.parse(er.payload)))matchEvents[id]={...matchEvents[id],...normalizePdfEvents(e)}}}catch{}
  for(const x of forms.results){if(!daily||daily.through<day+11){progress[x.owner]=empty;continue}const p=JSON.parse(x.payload),votes=Object.fromEntries(Object.values(p.order||{}).flat().map(id=>[String(id),map.get(String(id))]));progress[x.owner]={...calculateSheetProgress(p,votes),events:Object.fromEntries(Object.keys(votes).filter(id=>Array.isArray(votes[id])&&matchEvents[id]!=null).map(id=>[id,matchEvents[id]]))}}
  return json({progress,provisional:true});
 }
