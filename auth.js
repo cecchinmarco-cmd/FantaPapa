@@ -276,6 +276,24 @@ function g13PdfEvents(roster,daily){
  if(c.length===1&&Array.isArray(q)&&q[1]===c[0].v)out[id]=c[0].events;}
  return out;
 }
+function pendingPenaltyCases(d){
+ const out=[];for(const imp of Object.values(d?.imports||{})){for(const p of imp?.unresolvedPenalties||[]){if(!Array.isArray(p.keepers)||p.keepers.length<2||!Number.isInteger(p.extra)||p.extra<1)continue;const key="13:"+p.attack+":"+p.defend; if(!out.some(x=>x.key===key))out.push({...p,key,day:13});}}return out;
+}
+async function penaltyReviewApi(req,db){
+ const u=await permissions(db,await session(req,db));if(!u||u.level!==3)return json({error:"Accesso riservato"},403);
+ const row=await db.prepare("SELECT payload FROM fp_daily_stats WHERE id=1").first();if(!row)return json({cases:[]});
+ const d=JSON.parse(row.payload),cases=pendingPenaltyCases(d),rr=await db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first(),roster=rr?JSON.parse(rr.payload).players:[],names=new Map(roster.map(p=>[String(p.id),p.name]));
+ if(req.method==="GET")return json({cases:cases.map(p=>({...p,keepers:p.keepers.map(id=>({id:String(id),name:names.get(String(id))||String(id)})),assigned:d.penaltyReviews?.[p.key]||null}))});
+ if(req.method!=="POST"||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Operazione non consentita"},403);
+ let b;try{b=await req.json()}catch{return json({error:"Dati non validi"},400)}
+ const p=cases.find(x=>x.key===b.key);if(!p||!Array.isArray(b.keepers)||b.keepers.length!==p.extra||b.keepers.some(id=>!p.keepers.map(String).includes(String(id))))return json({error:"Assegnazione non valida"},400);
+ const closed=await db.prepare("SELECT COUNT(*) AS n FROM fp_results WHERE day=? AND confirmed=1").bind(p.day-11).first();if(closed?.n)return json({error:"Riaprire prima i risultati convalidati"},409);
+ const old=d.penaltyReviews?.[p.key]||[],next=b.keepers.map(String),counts=ids=>{const m=new Map();for(const id of ids)m.set(String(id),(m.get(String(id))||0)+1);return m;},before=counts(old),after=counts(next);
+ for(const id of new Set([...before.keys(),...after.keys()])){const delta=(after.get(id)||0)-(before.get(id)||0);if(!delta)continue;const player=d.players.find(x=>String(x.id)===id),q=player?.history?.[p.day-1];if(player&&(!Array.isArray(q)||!Number.isFinite(q[2])))return json({error:"Fantavoto del portiere non disponibile"},409);if(player)q[2]+=3*delta;}
+ d.penaltyReviews={...(d.penaltyReviews||{}),[p.key]:next};
+ const result=await db.prepare("UPDATE fp_daily_stats SET payload=?,updated=? WHERE id=1 AND payload=?").bind(JSON.stringify(d),Date.now(),row.payload).run();if(!result.meta?.changes)return json({error:"Dati aggiornati nel frattempo: riprovare"},409);
+ return json({ok:true});
+}
 async function formationProgressApi(req,db){
  const u=await permissions(db,await session(req,db));if(!u||!u.views.includes("calendario")||req.method!=="GET")return json({error:"Non autorizzato"},403);
  const day=Number(new URL(req.url).searchParams.get("day"));if(!Number.isInteger(day)||day<1||day>21)return json({error:"Giornata non valida"},400);
@@ -336,6 +354,7 @@ if(req.method==="POST"){
 if(u.level!==3||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Non autorizzato"},403);
 let b;try{b=await req.json()}catch{return json({error:"Dati non validi"},400)}
 if(b.day!==1||!(b.match===null||Number.isInteger(b.match)&&b.match>=0&&b.match<4)||typeof b.confirmed!=="boolean"||(b.match===null&&!b.confirmed))return json({error:"Operazione non valida"},400);
+if(b.confirmed){const dr=await db.prepare("SELECT payload FROM fp_daily_stats WHERE id=1").first();if(dr){const d=JSON.parse(dr.payload);if(pendingPenaltyCases(d).some(p=>p.day===b.day+11&&d.penaltyReviews?.[p.key]?.length!==p.extra))return json({error:"Prima assegnare i bonus rigori non subiti"},409);}}
 const now=Date.now(),args=[+b.confirmed,now,u.username,b.day],sql="UPDATE fp_results SET confirmed=?,updated=?,actor=? WHERE day=?"+(b.match===null?"":" AND match_no=?");
 if(b.match!==null)args.push(b.match);
 await archiveSchema(db);
@@ -426,6 +445,7 @@ if(path.startsWith('/api/auth/invite/'))return await inviteApi(req,db,path);
 if(path==='/api/auth/results')return await resultsApi(req,db);
 if(path==='/api/auth/archive-day')return await archiveApi(req,db);
 if(path==='/api/auth/xi-progress')return await xiProgressApi(req,db);
+if(path==='/api/auth/penalty-review')return await penaltyReviewApi(req,db);
 if(path==='/api/auth/formation-progress')return await formationProgressApi(req,db);
 if(path.startsWith('/api/auth/formation'))return await formationApi(req,db,path);
 if(path==='/api/auth/rosters'||path==='/api/auth/rosters/import'||path==='/api/auth/stats/import')return await rosterApi(req,db,path);
