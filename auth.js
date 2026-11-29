@@ -196,19 +196,39 @@ function calculateSheetProgressCore(p,votes){
  const initialIds=roles.flatMap(k=>c.xi[k]),changes=[],reserveIds=[];
  for(const k of roles){const bench=c.reserve[k],incoming=bench.find(id=>first.has(id)&&!started(id))||bench.find(started)||bench[0];if(!incoming)continue;reserveIds.push(incoming);const replace=c.xi[k].filter(id=>!must.has(id)).sort((a,b)=>fv[a]-fv[b])[0];if(replace&&fv[incoming]>fv[replace])changes.push({incoming,replace,gain:fv[incoming]-fv[replace]})}
  if(!allKnown){
- // A closed department is stable only if every possible module assigns it the same size.
- // If a better reserve exists, the replaced player remains undecided until the global two-change limit is settled.
- const finalIds=roles.flatMap((k,i)=>{
-  if(!order[k].every(known))return [];
-  const sizes=(p.modules||[]).map(m=>[1,...m.split("-").map(Number)]).filter(a=>a.length===4&&a.reduce((x,y)=>x+y,0)===11).map(a=>a[i]);
-  if(!sizes.length||new Set(sizes).size!==1)return [];
-  const change=changes.find(z=>c.xi[k].includes(z.replace));
-  return c.xi[k].filter(id=>id!==change?.replace);
- });
+ const finalIds=guaranteedPartialIds(p,votes);
  return {initial:initialIds.length,final:finalIds.length,initialTotal:sum(initialIds),finalTotal:sum(finalIds),votes:fv,initialIds,finalIds,reserveIds,provisional:true,allKnown:false};
  }
  changes.sort((a,b)=>b.gain-a.gain);const finalIds=initialIds.map(id=>changes.slice(0,2).find(c=>c.replace===id)?.incoming||id);
  return {initial:initialIds.length,final:finalIds.length,initialTotal:sum(initialIds),finalTotal:sum(finalIds),votes:fv,initialIds,finalIds,reserveIds,provisional:true,allKnown:true};
+}
+function guaranteedPartialIds(p,votes){
+ const roles=["P","D","C","A"],must=new Set((p.exceptions||[]).filter(x=>x.type==="must").map(x=>String(x.id))),first=new Set((p.exceptions||[]).filter(x=>x.type==="first").map(x=>String(x.id)));
+ const mods=(p.modules||[]).map(m=>[1,...m.split("-").map(Number)]).filter(a=>a.length===4&&a.reduce((x,y)=>x+y,0)===11);
+ if(!mods.length)return [];
+ const states=roles.map((role,i)=>{
+  const base=(p.order?.[role]||[]).map(String),pending=base.filter(id=>!Array.isArray(votes[id])),sizes=[...new Set(mods.map(m=>m[i]))],out=[];
+  if(!base.some(id=>Number.isFinite(votes[id]?.[2])&&["T","S"].includes(votes[id]?.[0])))return [{xi:[],possibleOut:[],incoming:null,minGain:0,maxGain:Infinity}];
+  const status=Object.fromEntries(base.map(id=>[id,Array.isArray(votes[id])?votes[id]:null]));
+  function visit(j){
+   if(j<pending.length){const id=pending[j];for(const q of [["-",null,null],["T",null,null],["T",null,0],["S",null,0]]){status[id]=q;visit(j+1)}return;}
+   const valid=id=>Number.isFinite(status[id]?.[2])&&["T","S"].includes(status[id]?.[0]),started=id=>status[id]?.[0]==="T",uncertain=id=>!Array.isArray(votes[id]);
+   const list=base.slice();for(const pair of p.pairs||[]){const [a,b]=pair.map(String);if(!list.includes(a)||!list.includes(b))continue;const lo=Math.min(list.indexOf(a),list.indexOf(b)),hi=Math.max(list.indexOf(a),list.indexOf(b));if(!started(list[lo])&&started(list[hi]))[list[lo],list[hi]]=[list[hi],list[lo]];}
+   const pool=list.filter(valid),rank=pool.filter(id=>must.has(id)).concat(pool.filter(id=>!must.has(id)&&started(id)),pool.filter(id=>!must.has(id)&&!started(id)));
+   for(const n of sizes){const xi=rank.slice(0,n),bench=pool.filter(id=>!xi.includes(id)),incoming=bench.find(id=>first.has(id)&&!started(id))||bench.find(started)||bench[0],eligible=xi.filter(id=>!must.has(id)),knownEligible=eligible.filter(id=>!uncertain(id)).sort((a,b)=>status[a][2]-status[b][2]);
+    const possibleOut=[];let minGain=0,maxGain=0,guaranteedOut=null;
+    if(incoming&&eligible.length){const weak=knownEligible[0];if(uncertain(incoming)||eligible.some(uncertain))maxGain=Infinity;else maxGain=Math.max(0,status[incoming][2]-status[weak][2]);
+     if(maxGain>0){if(weak&&(uncertain(incoming)||status[incoming][2]>status[weak][2]))possibleOut.push(weak);if(!uncertain(incoming)&&weak&&status[incoming][2]>status[weak][2]){minGain=status[incoming][2]-status[weak][2];if(!eligible.some(uncertain))guaranteedOut=weak;}}
+    }
+    out.push({xi:xi.filter(id=>!uncertain(id)),possibleOut,incoming:incoming&&!uncertain(incoming)?incoming:null,minGain,maxGain,guaranteedOut});
+   }
+  }visit(0);return out;
+ });
+ const max=states.map(ss=>ss.reduce((m,s)=>Math.max(m,s.maxGain),0)),min=states.map(ss=>ss.reduce((m,s)=>Math.min(m,s.minGain),Infinity));
+ return roles.flatMap((role,i)=>{let common=null;for(const s of states[i]){const ids=new Set(s.xi);if(s.maxGain>0&&min.filter((g,j)=>j!==i&&g>s.maxGain).length<2)for(const id of s.possibleOut)ids.delete(id);
+  if(s.incoming&&s.minGain>0&&max.filter((g,j)=>j!==i&&g>=s.minGain).length<2)ids.add(s.incoming);
+  common=common===null?ids:new Set([...common].filter(id=>ids.has(id)));if(!common.size)break;
+ }return [...(common||[])];});
 }
 async function formationProgressApi(req,db){
  const u=await permissions(db,await session(req,db));if(!u||!u.views.includes("calendario")||req.method!=="GET")return json({error:"Non autorizzato"},403);
