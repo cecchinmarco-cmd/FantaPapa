@@ -234,7 +234,7 @@ function calculateSheetProgressCore(p,votes){
  candidates.sort((a,b)=>b.must-a.must||Number(b.full)-Number(a.full)||b.count-a.count||Number(b.covered.A)-Number(a.covered.A)||Number(b.covered.C)-Number(a.covered.C)||Number(b.covered.D)-Number(a.covered.D)||a.index-b.index);
  const c=candidates[0];if(!c)return {initial:null,final:null,initialTotal:null,finalTotal:null,votes:fv,initialIds:[],finalIds:[],provisional:true};
  const initialIds=roles.flatMap(k=>c.xi[k]).filter(valid),changes=[],reserveIds=[];
- for(const k of roles){const bench=c.reserve[k],incoming=bench.find(id=>first.has(id)&&!started(id))||bench.find(started)||bench[0];if(!incoming)continue;reserveIds.push(incoming);const replace=c.xi[k].filter(id=>!must.has(id)).sort((a,b)=>fv[a]-fv[b])[0];if(replace&&fv[incoming]>fv[replace])changes.push({incoming,replace,gain:fv[incoming]-fv[replace]})}
+ for(const k of roles){const bench=c.reserve[k],incoming=bench.find(id=>first.has(id)&&!started(id))||bench.find(started)||bench[0];if(!incoming)continue;if((p.departments?.[k]||[]).includes(c.xi[k].length)&&k!=="P")continue;reserveIds.push(incoming);const replace=c.xi[k].filter(id=>!must.has(id)).sort((a,b)=>fv[a]-fv[b])[0];if(replace&&fv[incoming]>fv[replace])changes.push({incoming,replace,gain:fv[incoming]-fv[replace]})}
  if(!allKnown){
  const finalIds=guaranteedPartialIds(p,votes);
  // The provisional XI must show improvements already achieved, while FIN remains
@@ -262,7 +262,7 @@ function guaranteedPartialIds(p,votes){
    const pool=list.filter(valid),rank=list.filter(id=>must.has(id)).concat(pool.filter(id=>!must.has(id)&&started(id)),pool.filter(id=>!must.has(id)&&!started(id)));
    for(const n of sizes){const xi=rank.slice(0,n),bench=pool.filter(id=>!xi.includes(id)),incoming=bench.find(id=>first.has(id)&&!started(id))||bench.find(started)||bench[0],eligible=xi.filter(id=>!must.has(id)),knownEligible=eligible.filter(id=>!uncertain(id)).sort((a,b)=>status[a][2]-status[b][2]);
     const possibleOut=[];let minGain=0,maxGain=0,guaranteedOut=null;
-    if(incoming&&eligible.length){const weak=knownEligible[0];if(uncertain(incoming)||eligible.some(uncertain))maxGain=Infinity;else maxGain=Math.max(0,status[incoming][2]-status[weak][2]);
+    if(incoming&&eligible.length&&!(role!=="P"&&(p.departments?.[role]||[]).includes(n))){const weak=knownEligible[0];if(uncertain(incoming)||eligible.some(uncertain))maxGain=Infinity;else maxGain=Math.max(0,status[incoming][2]-status[weak][2]);
      if(maxGain>0){if(weak&&(uncertain(incoming)||status[incoming][2]>status[weak][2]))possibleOut.push(weak);if(!uncertain(incoming)&&weak&&status[incoming][2]>status[weak][2]){minGain=status[incoming][2]-status[weak][2];if(!eligible.some(uncertain))guaranteedOut=weak;}}
     }
     out.push({xi:xi.filter(id=>!uncertain(id)&&valid(id)),possibleOut,incoming:incoming&&!uncertain(incoming)?incoming:null,minGain,maxGain,guaranteedOut});
