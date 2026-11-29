@@ -277,7 +277,9 @@ function g13PdfEvents(roster,daily){
  return out;
 }
 function pendingPenaltyCases(d){
- const out=[];for(const imp of Object.values(d?.imports||{})){for(const p of imp?.unresolvedPenalties||[]){if(!Array.isArray(p.keepers)||p.keepers.length<2||!Number.isInteger(p.extra)||p.extra<1)continue;const key="13:"+p.attack+":"+p.defend; if(!out.some(x=>x.key===key))out.push({...p,key,day:13});}}return out;
+ const out=[];const add=(p,day)=>{if(!Number.isInteger(day)||day<12||day>32||day>d.through||!Array.isArray(p.keepers)||new Set(p.keepers.map(String)).size<2||!Number.isInteger(p.extra)||p.extra<1)return;const key=day+":"+p.attack+":"+p.defend;if(!out.some(x=>x.key===key))out.push({...p,key,day});};
+ for(const [key,imp] of Object.entries(d?.imports||{})){const day=Number(imp?.day||key.match(/^g(\d+)/i)?.[1]);for(const p of imp?.unresolvedPenalties||[])add(p,day);}
+ for(const [day,fixtures] of Object.entries(d?.penaltyCasesByDay||{})){if(Array.isArray(fixtures))for(const p of fixtures)add(p,Number(day));}return out;
 }
 async function penaltyReviewApi(req,db){
  const u=await permissions(db,await session(req,db));if(!u||u.level!==3)return json({error:"Accesso riservato"},403);
@@ -353,7 +355,8 @@ await db.batch(seed.map((r,i)=>db.prepare("INSERT OR IGNORE INTO fp_results(day,
 if(req.method==="POST"){
 if(u.level!==3||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Non autorizzato"},403);
 let b;try{b=await req.json()}catch{return json({error:"Dati non validi"},400)}
-if(b.day!==1||!(b.match===null||Number.isInteger(b.match)&&b.match>=0&&b.match<4)||typeof b.confirmed!=="boolean"||(b.match===null&&!b.confirmed))return json({error:"Operazione non valida"},400);
+if(!Number.isInteger(b.day)||b.day<1||b.day>21||!(b.match===null||Number.isInteger(b.match)&&b.match>=0&&b.match<4)||typeof b.confirmed!=="boolean"||(b.match===null&&!b.confirmed))return json({error:"Operazione non valida"},400);
+const available=(await db.prepare("SELECT match_no FROM fp_results WHERE day=?").bind(b.day).all()).results;if(b.match===null?available.length!==4:!available.some(r=>r.match_no===b.match))return json({error:"Risultati della giornata non ancora disponibili"},409);
 if(b.confirmed){const dr=await db.prepare("SELECT payload FROM fp_daily_stats WHERE id=1").first();if(dr){const d=JSON.parse(dr.payload);if(pendingPenaltyCases(d).some(p=>p.day===b.day+11&&d.penaltyReviews?.[p.key]?.length!==p.extra))return json({error:"Prima assegnare i bonus rigori non subiti"},409);}}
 const now=Date.now(),args=[+b.confirmed,now,u.username,b.day],sql="UPDATE fp_results SET confirmed=?,updated=?,actor=? WHERE day=?"+(b.match===null?"":" AND match_no=?");
 if(b.match!==null)args.push(b.match);
