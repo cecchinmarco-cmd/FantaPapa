@@ -21,21 +21,24 @@ jobs:
           DATABASE_ID: 74b2f3ed-635b-401b-ac20-9279d6aa3e9e
         run: |
           set -euo pipefail
+          trap 'echo "::error::Backup interrotto alla riga $LINENO (nessun dato pubblicato)"' ERR
           umask 077
           test "${#BACKUP_PASSWORD}" -ge 24 || { echo "Password di backup assente o troppo corta"; exit 1; }
-          test -n "$CF_TOKEN"
+          test -n "$CF_TOKEN" || { echo "::error::Secret CLOUDFLARE_BACKUP_TOKEN mancante"; exit 1; }
           [[ "$ACCOUNT_ID" =~ ^[a-fA-F0-9]{32}$ ]]
           [[ "$DATABASE_ID" =~ ^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$ ]]
           work=$(mktemp -d)
           trap 'rm -rf "$work"' EXIT
           url="https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/d1/database/$DATABASE_ID"
+          echo "Controlli preliminari superati" 
           # Verifica il nome prima di esportare.
           curl -fsS -H "Authorization: Bearer $CF_TOKEN" "$url" > "$work/info.json"
-          jq -e '.success == true and .result.name == "fantapapa-db"' "$work/info.json" >/dev/null
+          jq -e '.success == true and .result.name == "fantapapa-db"' "$work/info.json" >/dev/null || { echo '::error::Verifica nome database fallita'; exit 1; }
+          echo 'Database identificato'
           body='{"output_format":"polling"}'
           for i in $(seq 1 90); do
             curl -fsS -X POST -H "Authorization: Bearer $CF_TOKEN" -H 'Content-Type: application/json' --data "$body" "$url/export" > "$work/response.json"
-            jq -e '.success == true' "$work/response.json" >/dev/null
+            jq -e '.success == true or .result.success == true' "$work/response.json" >/dev/null || { echo '::error::API export non riuscita'; exit 1; }
             status=$(jq -r '.result.status' "$work/response.json")
             if [[ "$status" == complete ]]; then
               signed=$(jq -er '.result.result.signed_url' "$work/response.json")
@@ -47,6 +50,7 @@ jobs:
             body=$(jq -nc --arg b "$bookmark" '{output_format:"polling",current_bookmark:$b}')
             sleep 3
           done
+          echo "Verifica file SQL"
           test -s "$work/database.sql"
           grep -qi 'CREATE TABLE' "$work/database.sql"
           grep -qi 'INSERT INTO' "$work/database.sql"
