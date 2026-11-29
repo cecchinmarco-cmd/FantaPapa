@@ -224,16 +224,16 @@ function calculateSheetProgress(p,votes){const out=calculateSheetProgressCore(p,
 function calculateSheetProgressCore(p,votes){
  const roles=["P","D","C","A"],order=Object.fromEntries(roles.map(k=>[k,(p.order?.[k]||[]).map(String)])),valid=id=>Number.isFinite(votes[id]?.[2])&&["T","S"].includes(votes[id]?.[0]),started=id=>votes[id]?.[0]==="T",known=id=>Array.isArray(votes[id]),must=new Set((p.exceptions||[]).filter(x=>x.type==="must").map(x=>String(x.id))),first=new Set((p.exceptions||[]).filter(x=>x.type==="first").map(x=>String(x.id)));
  for(const pair of p.pairs||[]){const [a,b]=pair.map(String);const k=roles.find(r=>order[r].includes(a)&&order[r].includes(b));if(!k)continue;const list=order[k],lo=Math.min(list.indexOf(a),list.indexOf(b)),hi=Math.max(list.indexOf(a),list.indexOf(b));if(known(list[lo])&&!started(list[lo])&&started(list[hi]))[list[lo],list[hi]]=[list[hi],list[lo]]}
- const fv=Object.fromEntries(Object.entries(votes).filter(([id])=>valid(id)).map(([id,q])=>[id,q[2]])),sum=ids=>ids.reduce((t,id)=>t+fv[id],0);
+ const fv=Object.fromEntries(Object.entries(votes).filter(([id])=>valid(id)).map(([id,q])=>[id,q[2]])),sum=ids=>ids.reduce((t,id)=>t+(fv[id]??0),0);
  if(!Object.keys(fv).length)return {initial:0,final:0,initialTotal:0,finalTotal:0,votes:fv,initialIds:[],finalIds:[],provisional:true};
  const allKnown=roles.every(k=>order[k].every(known));
  const pool=Object.fromEntries(roles.map(k=>[k,order[k].filter(valid)]));
  const candidates=(p.modules||[]).map((m,index)=>{const sizes=[1,...m.split("-").map(Number)];if(sizes.length!==4||sizes.reduce((a,b)=>a+b,0)!==11)return null;const xi={},reserve={},covered={};
- for(let i=0;i<4;i++){const k=roles[i],list=pool[k],n=sizes[i],rank=list.filter(id=>must.has(id)).concat(list.filter(id=>!must.has(id)&&started(id)),list.filter(id=>!must.has(id)&&!started(id)));xi[k]=rank.slice(0,n);reserve[k]=list.filter(id=>!xi[k].includes(id));covered[k]=xi[k].length===n&&(reserve[k].length>0||(p.departments?.[k]||[]).includes(n)&&xi[k].every(started))}
- const ids=roles.flatMap(k=>xi[k]);return {index,xi,reserve,covered,count:ids.length,full:ids.length===11&&roles.slice(1).every(k=>covered[k]),must:ids.filter(id=>must.has(id)).length,starts:ids.filter(started).length};}).filter(Boolean);
+ for(let i=0;i<4;i++){const k=roles[i],list=pool[k],n=sizes[i],rank=order[k].filter(id=>must.has(id)).concat(list.filter(id=>!must.has(id)&&started(id)),list.filter(id=>!must.has(id)&&!started(id)));xi[k]=rank.slice(0,n);reserve[k]=list.filter(id=>!xi[k].includes(id));covered[k]=xi[k].length===n&&(reserve[k].length>0||(p.departments?.[k]||[]).includes(n)&&xi[k].every(started))}
+ const ids=roles.flatMap(k=>xi[k]);return {index,xi,reserve,covered,count:ids.length,full:roles.every((k,i)=>xi[k].length===sizes[i])&&roles.slice(1).every(k=>covered[k]),must:ids.filter(id=>must.has(id)).length,starts:ids.filter(started).length};}).filter(Boolean);
  candidates.sort((a,b)=>b.must-a.must||Number(b.full)-Number(a.full)||b.count-a.count||Number(b.covered.A)-Number(a.covered.A)||Number(b.covered.C)-Number(a.covered.C)||Number(b.covered.D)-Number(a.covered.D)||a.index-b.index);
  const c=candidates[0];if(!c)return {initial:null,final:null,initialTotal:null,finalTotal:null,votes:fv,initialIds:[],finalIds:[],provisional:true};
- const initialIds=roles.flatMap(k=>c.xi[k]),changes=[],reserveIds=[];
+ const initialIds=roles.flatMap(k=>c.xi[k]).filter(valid),changes=[],reserveIds=[];
  for(const k of roles){const bench=c.reserve[k],incoming=bench.find(id=>first.has(id)&&!started(id))||bench.find(started)||bench[0];if(!incoming)continue;reserveIds.push(incoming);const replace=c.xi[k].filter(id=>!must.has(id)).sort((a,b)=>fv[a]-fv[b])[0];if(replace&&fv[incoming]>fv[replace])changes.push({incoming,replace,gain:fv[incoming]-fv[replace]})}
  if(!allKnown){
  const finalIds=guaranteedPartialIds(p,votes);
@@ -259,13 +259,13 @@ function guaranteedPartialIds(p,votes){
    if(j<pending.length){const id=pending[j];for(const q of [["-",null,null],["T",null,null],["T",null,0],["S",null,0]]){status[id]=q;visit(j+1)}return;}
    const valid=id=>Number.isFinite(status[id]?.[2])&&["T","S"].includes(status[id]?.[0]),started=id=>status[id]?.[0]==="T",uncertain=id=>!Array.isArray(votes[id]);
    const list=base.slice();for(const pair of p.pairs||[]){const [a,b]=pair.map(String);if(!list.includes(a)||!list.includes(b))continue;const lo=Math.min(list.indexOf(a),list.indexOf(b)),hi=Math.max(list.indexOf(a),list.indexOf(b));if(!started(list[lo])&&started(list[hi]))[list[lo],list[hi]]=[list[hi],list[lo]];}
-   const pool=list.filter(valid),rank=pool.filter(id=>must.has(id)).concat(pool.filter(id=>!must.has(id)&&started(id)),pool.filter(id=>!must.has(id)&&!started(id)));
+   const pool=list.filter(valid),rank=list.filter(id=>must.has(id)).concat(pool.filter(id=>!must.has(id)&&started(id)),pool.filter(id=>!must.has(id)&&!started(id)));
    for(const n of sizes){const xi=rank.slice(0,n),bench=pool.filter(id=>!xi.includes(id)),incoming=bench.find(id=>first.has(id)&&!started(id))||bench.find(started)||bench[0],eligible=xi.filter(id=>!must.has(id)),knownEligible=eligible.filter(id=>!uncertain(id)).sort((a,b)=>status[a][2]-status[b][2]);
     const possibleOut=[];let minGain=0,maxGain=0,guaranteedOut=null;
     if(incoming&&eligible.length){const weak=knownEligible[0];if(uncertain(incoming)||eligible.some(uncertain))maxGain=Infinity;else maxGain=Math.max(0,status[incoming][2]-status[weak][2]);
      if(maxGain>0){if(weak&&(uncertain(incoming)||status[incoming][2]>status[weak][2]))possibleOut.push(weak);if(!uncertain(incoming)&&weak&&status[incoming][2]>status[weak][2]){minGain=status[incoming][2]-status[weak][2];if(!eligible.some(uncertain))guaranteedOut=weak;}}
     }
-    out.push({xi:xi.filter(id=>!uncertain(id)),possibleOut,incoming:incoming&&!uncertain(incoming)?incoming:null,minGain,maxGain,guaranteedOut});
+    out.push({xi:xi.filter(id=>!uncertain(id)&&valid(id)),possibleOut,incoming:incoming&&!uncertain(incoming)?incoming:null,minGain,maxGain,guaranteedOut});
    }
   }visit(0);return out;
  });
