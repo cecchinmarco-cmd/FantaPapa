@@ -1,0 +1,76 @@
+{
+  "description": "TEST ONLY - no real league data",
+  "rows": [
+    {
+      "id": 900001,
+      "team": "AAA",
+      "role": "P",
+      "p": "T",
+      "events": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": 900002,
+      "team": "AAA",
+      "role": "P",
+      "p": "S",
+      "events": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": 900003,
+      "team": "BBB",
+      "role": "A",
+      "p": "T",
+      "events": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "fixtures": [
+    [
+      "AAA",
+      "BBB"
+    ]
+  ],
+  "expected": {
+    "automaticAwards": [],
+    "unresolved": [
+      {
+        "attack": "BBB",
+        "defend": "AAA",
+        "extra": 1,
+        "keepers": [
+          900001,
+          900002
+        ]
+      }
+    ]
+  }
+}
