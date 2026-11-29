@@ -237,6 +237,18 @@ function calculateSheetProgressCore(p,votes){
  for(const k of roles){const bench=c.reserve[k],incoming=bench.find(id=>first.has(id)&&!started(id))||bench.find(started)||bench[0];if(!incoming)continue;if((p.departments?.[k]||[]).includes(c.xi[k].length)&&k!=="P")continue;reserveIds.push(incoming);const replace=c.xi[k].filter(id=>!must.has(id)).sort((a,b)=>fv[a]-fv[b])[0];if(replace&&fv[incoming]>fv[replace])changes.push({incoming,replace,gain:fv[incoming]-fv[replace]})}
  if(!allKnown){
  const finalIds=guaranteedPartialIds(p,votes);
+ // A protected attack of two or three actual starters cannot be displaced
+ // by a hypothetical one-striker fallback when two strikers already cover
+ // the preferred formation and the current XI is complete.
+ if(c.count===11&&c.xi.A.length>=2&&(p.departments?.A||[]).includes(c.xi.A.length)){
+  const protectedCounts=(p.departments?.A||[]).filter(n=>n>=2);
+  const minimum=Math.min(...protectedCounts);
+  const certain=order.A.filter(id=>started(id)&&valid(id));
+  const unknownAhead=order.A.some((id,i)=>i<order.A.indexOf(certain[minimum-1])&&!known(id));
+  if(certain.length>=minimum&&!unknownAhead&&!(p.exceptions||[]).some(e=>e.type==="must"&&order.A.includes(String(e.id)))){
+   for(const id of certain.slice(0,minimum))if(c.xi.A.includes(id)&&!finalIds.includes(id))finalIds.push(id);
+  }
+ }
  // The provisional XI must show improvements already achieved, while FIN remains
  // reserved for players guaranteed across the remaining possible outcomes.
  const provisionalChanges=changes.slice().sort((a,b)=>b.gain-a.gain).slice(0,2);
