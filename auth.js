@@ -50,21 +50,33 @@ const g13BolognaVeneziaSource="465626|Filip|Stankovic|VEN|P|7|T|0|0|0|0|0|0|1|0|
 const g13Name=v=>String(v||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]/g,"");
 // A missed penalty benefits the opposing goalkeeper even if the ball misses the goal.
 // Only infer the keeper when exactly one opposing keeper participated; otherwise require event-level evidence.
-function penaltyCredits(rows,fixtures){
+function chronologicalKeeper(timeline,defend,sequence){
+ const st=timeline?.keepers?.[defend];if(!st||!st.starter||!Array.isArray(st.changes)||!Number.isInteger(sequence))return null;
+ let id=String(st.starter),last=-1;
+ for(const c of st.changes){if(!Number.isInteger(c.sequence)||c.sequence<=last||String(c.out)!==id||!c.in)return null;last=c.sequence;if(c.sequence===sequence)return null;if(c.sequence>sequence)break;id=String(c.in);}
+ return id;
+}
+function penaltyCredits(rows,fixtures,timelines=[]){
  const awards=new Map(),unresolved=[];
  for(const [home,away] of fixtures){for(const [attack,defend] of [[home,away],[away,home]]){
   const misses=rows.filter(z=>z.team===attack).reduce((n,z)=>n+(z.events[5]||0),0);
   const keepers=rows.filter(z=>z.team===defend&&z.role==="P"&&z.p!=="-");
   const saves=keepers.reduce((n,z)=>n+(z.events[8]||0),0),extra=Math.max(0,misses-saves);
-  if(extra&&keepers.length===1)awards.set(String(keepers[0].id),extra);
-  else if(extra)unresolved.push({attack,defend,extra,keepers:keepers.map(z=>z.id)});
+  if(!extra)continue;
+  if(keepers.length===1){awards.set(String(keepers[0].id),extra);continue;}
+  const t=timelines.find(z=>z.home===home&&z.away===away);
+  const attempts=t?.penalties?.filter(z=>z.team===attack&&["off_target","woodwork"].includes(z.outcome))||[];
+  const validIds=new Set(keepers.map(z=>String(z.id)));
+  const ids=attempts.map(z=>chronologicalKeeper(t,defend,z.sequence));
+  if(attempts.length===extra&&new Set(attempts.map(z=>z.sequence)).size===extra&&ids.every(id=>id&&validIds.has(id))){for(const id of ids)awards.set(id,(awards.get(id)||0)+1);}
+  else unresolved.push({attack,defend,extra,keepers:keepers.map(z=>z.id),reason:"Cronologia rigore e sostituzioni da verificare"});
  }}
  return {awards,unresolved};
 }
 function mergeG13BolognaVenezia(base,d){
  if(!d||d.season!=="2026/27"||d.through<12||d.through>13||d.imports?.g13FourMatchesRevised5||completedStatsThrough(d)>=13||base?.players?.length!==200||d.players?.length!==200)return null;
  const rows=g13BolognaVeneziaSource.split("\n").map(line=>{const [id,first,last,team,role,v,p,...events]=line.split("|");return {id:Number(id),name:g13Name(first+" "+last),last:g13Name(last),team,role,v:v==="null"?null:Number(v),p,events:events.map(Number)}});
- const {awards,unresolved}=penaltyCredits(rows,[["BOL","VEN"],["FRO","PAR"],["TOR","LAZ"],["INT","GEN"]]);
+ const {awards,unresolved}=penaltyCredits(rows,[["BOL","VEN"],["FRO","PAR"],["TOR","LAZ"],["INT","GEN"]],d.penaltyTimelines?.[13]||[]);
  const rosters=new Map(base.players.map(p=>[String(p.id),p])), unmatched=[],ambiguous=[],matched=[];
  const next=JSON.parse(JSON.stringify(d));
  next.completedThrough=completedStatsThrough(d);next.through=13;
