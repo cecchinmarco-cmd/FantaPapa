@@ -241,7 +241,8 @@ async function formationProgressApi(req,db){
  if(before){for(const x of forms.results)if(u.level===3||u.collaborator||x.owner===u.username)progress[x.owner]=empty;return json({progress})}
  if(!cutoff)return json({progress});
  const d=await db.prepare("SELECT payload FROM fp_daily_stats WHERE id=1").first(),daily=d?JSON.parse(d.payload):null,map=new Map((daily?.players||[]).map(p=>[String(p.id),p.history?.[day+10]]));
- for(const x of forms.results){if(!daily||daily.through<day+11){progress[x.owner]=empty;continue}const p=JSON.parse(x.payload),votes=Object.fromEntries(Object.values(p.order||{}).flat().map(id=>[String(id),map.get(String(id))]));progress[x.owner]=calculateSheetProgress(p,votes)}
+ let matchEvents={};try{await eventSchema(db);const er=await db.prepare("SELECT payload FROM fp_daily_events WHERE day=?").bind(day+11).first();if(er)matchEvents=JSON.parse(er.payload)}catch{}
+ for(const x of forms.results){if(!daily||daily.through<day+11){progress[x.owner]=empty;continue}const p=JSON.parse(x.payload),votes=Object.fromEntries(Object.values(p.order||{}).flat().map(id=>[String(id),map.get(String(id))]));progress[x.owner]={...calculateSheetProgress(p,votes),events:Object.fromEntries(Object.keys(votes).filter(id=>Array.isArray(votes[id])&&matchEvents[id]!=null).map(id=>[id,matchEvents[id]]))}}
  return json({progress,provisional:true});
 }
 async function xiProgressApi(req,db){
