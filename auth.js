@@ -518,6 +518,7 @@ const now=Date.now(),args=[+b.confirmed,now,u.username,b.day],sql="UPDATE fp_res
 if(b.match!==null)args.push(b.match);
 await archiveSchema(db);
 const ops=[db.prepare(sql).bind(...args),db.prepare("INSERT INTO fp_audit(actor,action,detail,created) VALUES (?,?,?,?)").bind(u.username,b.confirmed?"result_confirm":"result_reopen",JSON.stringify(b),now)];
+if(!b.confirmed){ops.push(db.prepare("DELETE FROM fp_archive_snapshots WHERE day=?").bind(b.day));const dr=await db.prepare("SELECT payload FROM fp_daily_stats WHERE id=1").first();if(dr){const daily=JSON.parse(dr.payload),serieDay=b.day+11;if(daily.through===serieDay&&completedStatsThrough(daily)===serieDay){daily.completedThrough=serieDay-1;ops.push(db.prepare("UPDATE fp_daily_stats SET payload=?,updated=? WHERE id=1 AND payload=?").bind(JSON.stringify(daily),now,dr.payload));}}}
 if(b.confirmed){const predicted=(await db.prepare("SELECT * FROM fp_results WHERE day=? ORDER BY match_no").bind(b.day).all()).results.map(r=>(b.match===null||r.match_no===b.match)?{...r,confirmed:1,updated:now,actor:u.username}:r);if(predicted.length===4&&predicted.every(r=>r.confirmed)){const snap=await archivePayload(db,b.day,predicted);if(snap.complete){snap.reconstructed=false;ops.push(db.prepare("INSERT OR IGNORE INTO fp_archive_snapshots(day,payload,created) VALUES (?,?,?)").bind(b.day,JSON.stringify(snap),now));}}}
 await db.batch(ops);
 }else if(req.method!=="GET")return json({error:"Metodo non consentito"},405);
