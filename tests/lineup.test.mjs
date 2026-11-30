@@ -47,4 +47,13 @@ check("Daniele partial: PDF renders Castro in FIN*, Adams out, 77 points",()=>{
  assert.ok(calls.some(x=>x[0]==="text"&&near(x[2],cy)&&x[3]==="9"&&x[6]==="32825c"));
 });
 
+check("Michele: copertura reale precede i moduli a tre punte anche con voti mancanti",()=>{
+ for(const d of [5,6,7,8])for(const missing of [false,true]){
+  const rows={P:[T(6),S(6),N],D:Array.from({length:8},(_,i)=>i<d?T(6):S(6)),C:Array.from({length:8},(_,i)=>i<5?T(6):S(6)),A:[T(6),T(6),T(6),S(9),S(7),N]};
+  const [p,v]=make(rows);if(missing)delete v.D7;
+  const r=calc(p,v);assert.equal(r.module,"4-4-2");const ids=r.currentIds||r.finalIds;assert.equal(ids.filter(id=>id.startsWith("A")).length,2);
+  assert.equal(ids.filter(id=>id.startsWith("D")).length,4);assert.equal(ids.filter(id=>id.startsWith("C")).length,4);
+  assert.equal(calc({...p,departments:{A:[3,2,1]}},v).module,"3-4-3");
+ }
+});
 for(const [name,fn] of cases)test(name,fn);
