@@ -453,11 +453,21 @@ function fpSimulationRealMatches(day,fixtures,roster,history,records,fingerprint
   return roster.some(p=>pair.includes(p.team)&&Array.isArray(history.get(String(p.id))))?[i]:[];
  }));
 }
+function fpSimulationAvailability(input,day,now=Date.now()){
+ if(input.confirmed)return {enabled:false,reason:"Risultati convalidati"};
+ if(!input.deadline||!Number.isFinite(input.deadline.kickoff))return {enabled:false,reason:"Orario di inizio non disponibile"};
+ if(input.deadline.kickoff>now)return {enabled:false,reason:"Disponibile all’inizio della prima partita"};
+ const direct=input.daily?.imports?.["g"+(day+11)+"ExcelDirect"],teams=new Set(direct?.teams||[]);
+ if(completedStatsThrough(input.daily)>=day+11||(direct?.real===true&&teams.size===20&&(fpSimSerieFixtures[day-1]||[]).length===10&&fpSimSerieFixtures[day-1].every(pair=>pair.every(t=>teams.has(t)))&&!direct.unmatched?.length&&!direct.ambiguous?.length&&!direct.unresolvedPenalties?.length))return {enabled:false,reason:"Tutti i voti acquisiti"};
+ return {enabled:true,reason:""};
+}
 async function fpSimApi(req,db){
  const u=await permissions(db,await session(req,db));if(!fpSimAccess(u))return json({error:"Simulatore non autorizzato"},403);
  const day=Number(new URL(req.url).searchParams.get("day"));if(!Number.isInteger(day)||day<1||day>21)return json({error:"Giornata non valida"},400);
  const input=await fpRoundInputs(db,day);
- if(!input.deadline||input.deadline.kickoff>Date.now()||input.confirmed)return json({error:"Simulazione disponibile dopo la chiusura delle consegne e prima della convalida"},409);
+ const availability=fpSimulationAvailability(input,day);
+ if(req.method==="GET"&&new URL(req.url).searchParams.get("status")==="1")return json(availability);
+ if(!availability.enabled)return json({error:availability.reason,simulationClosed:true},409);
  await fpVerifiedSchema(db);
  const fixtures=fpSimSerieFixtures[day-1]||[],record=await db.prepare("SELECT match_no,fingerprint FROM fp_verified_match_votes WHERE day=?").bind(day).all();
  const complete=completedStatsThrough(input.daily)>=day+11, fingerprints=await Promise.all(fixtures.map(teams=>fpMatchFingerprint(input.roster,input.history,teams)));
