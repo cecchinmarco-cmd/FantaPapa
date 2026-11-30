@@ -464,14 +464,7 @@ async function fpSimApi(req,db){
  let body={};if(req.method==="POST"){if(req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Origine non valida"},403);const raw=await req.text();if(raw.length>60000)return json({error:"Dati troppo grandi"},413);try{body=JSON.parse(raw)}catch{return json({error:"Dati non validi"},400)}}
  else if(req.method!=="GET")return json({error:"Metodo non consentito"},405);
  if(body.action==="verify")return json({error:"I dati acquisiti si modificano solo attraverso il caricamento file"},403);
- if(body.action==="verify"){
-  if(u.level!==3||complete||!Number.isInteger(body.match)||!fixtures[body.match]||typeof body.verified!=="boolean")return json({error:"Verifica non consentita"},403);
-  const fingerprint=fingerprints[body.match];
-  if(body.verified&&!fingerprint)return json({error:"Mancano voti o presenze importati per questa partita"},409);
-  if(body.verified)await db.prepare("INSERT INTO fp_verified_match_votes(day,match_no,fingerprint) VALUES (?,?,?) ON CONFLICT(day,match_no) DO UPDATE SET fingerprint=excluded.fingerprint").bind(day,body.match,fingerprint).run();
-  else await db.prepare("INSERT INTO fp_verified_match_votes(day,match_no,fingerprint) VALUES (?,?,?) ON CONFLICT(day,match_no) DO UPDATE SET fingerprint=excluded.fingerprint").bind(day,body.match,"unverified").run();
-  if(body.verified)verified.add(body.match);else verified.delete(body.match);
- }
+
  const ids=new Set(Object.values(input.owners).flatMap(p=>Object.values(p.order||{}).flat().map(String)));
  const roster=input.roster.filter(p=>ids.has(String(p.id))).map(p=>{const id=String(p.id),match=fixtures.findIndex(f=>f.includes(p.team)),real=verified.has(match),q=real?input.history.get(id):undefined;return {id,name:p.name,team:p.team,role:p.role,owner:p.owner,match,real,presence:q?.[0]??null,fv:Number.isFinite(q?.[2])?q[2]:null,known:Array.isArray(q)};});
  if(roster.length!==ids.size||roster.some(p=>p.match<0))return json({error:"Rose o abbinamenti Serie A incompleti"},409);
@@ -571,6 +564,16 @@ ops.push(db.prepare("INSERT INTO fp_invites VALUES (?,?,?,0) ON CONFLICT(usernam
 await db.batch(ops);return json({token,expires,username:name});
 }
 
+async function fpLeagueLedgerApi(req,db){
+ const u=await permissions(db,await session(req,db));if(u?.level!==3)return json({error:"Accesso riservato"},403);
+ await db.prepare("CREATE TABLE IF NOT EXISTS fp_league_ledger (season TEXT NOT NULL, owner TEXT NOT NULL, fee TEXT NOT NULL CHECK(fee IN ('unknown','paid','unpaid')), prize_cents INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL, PRIMARY KEY(season,owner))").run();
+ const season="2026/27",owners=["marco",...players];
+ if(req.method==="GET"){const q=await db.prepare("SELECT owner,fee,prize_cents,updated FROM fp_league_ledger WHERE season=?").bind(season).all();return json({season,rows:owners.map(owner=>q.results.find(r=>r.owner===owner)||{owner,fee:"unknown",prize_cents:0,updated:null})});}
+ if(req.method!=="POST"||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Richiesta non consentita"},403);
+ let b;try{b=await req.json()}catch{return json({error:"Dati non validi"},400)}
+ if(!owners.includes(b.owner)||!["unknown","paid","unpaid"].includes(b.fee)||!Number.isInteger(b.prize_cents)||b.prize_cents<0||b.prize_cents>20000)return json({error:"Dati non validi"},400);
+ await db.prepare("INSERT INTO fp_league_ledger(season,owner,fee,prize_cents,updated) VALUES (?,?,?,?,?) ON CONFLICT(season,owner) DO UPDATE SET fee=excluded.fee,prize_cents=excluded.prize_cents,updated=excluded.updated").bind(season,b.owner,b.fee,b.prize_cents,Date.now()).run();return json({ok:true});
+}
 async function fpBoardApi(req,db){
  const u=await permissions(db,await session(req,db));if(!u||!u.views.includes("bacheca"))return json({error:"Accesso non autorizzato"},403);
  await db.prepare("CREATE TABLE IF NOT EXISTS fp_board (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, body TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL)").run();
@@ -618,6 +621,7 @@ if(path==='/api/auth/hall')return await hallApi(req,db);
 if(path==='/api/auth/stats/excel')return await voteExcelApi(req,db);
 if(path==='/api/auth/statistics')return await statisticsApi(req,db);
 if(path==='/api/auth/what-if')return await whatIfApi(req,db);
+if(path==='/api/auth/league-ledger')return await fpLeagueLedgerApi(req,db);
 if(path==='/api/auth/board')return await fpBoardApi(req,db);
 if(path==='/api/auth/group-photo')return await groupPhoto(req,db);
 if(path.startsWith('/api/auth/invite/'))return await inviteApi(req,db,path);
