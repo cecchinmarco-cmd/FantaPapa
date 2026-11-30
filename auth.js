@@ -463,6 +463,7 @@ async function fpSimApi(req,db){
  const verified=fpSimulationRealMatches(day,fixtures,input.roster,input.history,record.results,fingerprints,complete);
  let body={};if(req.method==="POST"){if(req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Origine non valida"},403);const raw=await req.text();if(raw.length>60000)return json({error:"Dati troppo grandi"},413);try{body=JSON.parse(raw)}catch{return json({error:"Dati non validi"},400)}}
  else if(req.method!=="GET")return json({error:"Metodo non consentito"},405);
+ if(body.action==="verify")return json({error:"I dati acquisiti si modificano solo attraverso il caricamento file"},403);
  if(body.action==="verify"){
   if(u.level!==3||complete||!Number.isInteger(body.match)||!fixtures[body.match]||typeof body.verified!=="boolean")return json({error:"Verifica non consentita"},403);
   const fingerprint=fingerprints[body.match];
@@ -570,6 +571,17 @@ ops.push(db.prepare("INSERT INTO fp_invites VALUES (?,?,?,0) ON CONFLICT(usernam
 await db.batch(ops);return json({token,expires,username:name});
 }
 
+async function fpBoardApi(req,db){
+ const u=await permissions(db,await session(req,db));if(!u||!u.views.includes("bacheca"))return json({error:"Accesso non autorizzato"},403);
+ await db.prepare("CREATE TABLE IF NOT EXISTS fp_board (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, body TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL)").run();
+ if(req.method==="GET"){const q=await db.prepare("SELECT id,title,body,pinned,updated FROM fp_board ORDER BY pinned DESC,updated DESC,id DESC LIMIT 100").all();return json({rows:q.results});}
+ if(u.level!==3||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Accesso riservato"},403);
+ if(req.method!=="POST")return json({error:"Metodo non consentito"},405);
+ let b;try{const raw=await req.text();if(raw.length>16000)return json({error:"Messaggio troppo lungo"},413);b=JSON.parse(raw)}catch{return json({error:"Dati non validi"},400)}
+ if(b.action==="delete"){if(!Number.isInteger(b.id)||b.id<1)return json({error:"ID non valido"},400);await db.prepare("DELETE FROM fp_board WHERE id=?").bind(b.id).run();return json({ok:true})}
+ const title=typeof b.title==="string"?b.title.trim():"",body=typeof b.body==="string"?b.body.trim():"";if(!title||title.length>160||!body||body.length>8000)return json({error:"Titolo o messaggio non valido"},400);
+ if(b.id!=null){if(!Number.isInteger(b.id)||b.id<1)return json({error:"ID non valido"},400);await db.prepare("UPDATE fp_board SET title=?,body=?,pinned=?,updated=? WHERE id=?").bind(title,body,b.pinned===true?1:0,Date.now(),b.id).run()}else await db.prepare("INSERT INTO fp_board(title,body,pinned,updated) VALUES (?,?,?,?)").bind(title,body,b.pinned===true?1:0,Date.now()).run();return json({ok:true});
+}
 async function groupPhoto(req,db){const u=await permissions(db,await session(req,db));if(!u)return json({error:"Effettua l'accesso"},401);await db.prepare("CREATE TABLE IF NOT EXISTS fp_group_photo (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL, updated INTEGER NOT NULL)").run();if(req.method==="GET"){const row=await db.prepare("SELECT data,updated FROM fp_group_photo WHERE id=1").first();return json({photo:row?.data||null,updated:row?.updated||null})}if(u.level!==3||req.headers.get("Origin")!==new URL(req.url).origin||!["POST","DELETE"].includes(req.method))return json({error:"Accesso riservato"},403);if(req.method==="DELETE"){await db.prepare("DELETE FROM fp_group_photo WHERE id=1").run();return json({ok:true})}if(Number(req.headers.get("Content-Length")||0)>500000)return json({error:"Foto troppo grande"},413);const raw=await req.text();if(raw.length>500000)return json({error:"Foto troppo grande"},413);let b;try{b=JSON.parse(raw)}catch{return json({error:"Dati non validi"},400)}const m=typeof b.photo==="string"&&b.photo.match(/^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/);if(!m||m[1].length>480000)return json({error:"Formato foto non valido"},400);let bytes;try{bytes=atob(m[1])}catch{return json({error:"Formato non valido"},400)}if(bytes.length<4||bytes.charCodeAt(0)!==255||bytes.charCodeAt(1)!==216||bytes.charCodeAt(bytes.length-2)!==255||bytes.charCodeAt(bytes.length-1)!==217)return json({error:"JPEG non valido"},400);await db.prepare("INSERT INTO fp_group_photo VALUES (1,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated=excluded.updated").bind(b.photo,Date.now()).run();return json({ok:true})}
 function optimalXI(roster,mode){
 const modules=[[3,4,3],[4,3,3],[4,4,2],[3,5,2],[5,3,2],[4,5,1],[5,4,1]],roles=["P","D","C","A"];let best=null;
@@ -606,6 +618,7 @@ if(path==='/api/auth/hall')return await hallApi(req,db);
 if(path==='/api/auth/stats/excel')return await voteExcelApi(req,db);
 if(path==='/api/auth/statistics')return await statisticsApi(req,db);
 if(path==='/api/auth/what-if')return await whatIfApi(req,db);
+if(path==='/api/auth/board')return await fpBoardApi(req,db);
 if(path==='/api/auth/group-photo')return await groupPhoto(req,db);
 if(path.startsWith('/api/auth/invite/'))return await inviteApi(req,db,path);
 if(path==='/api/auth/results')return await resultsApi(req,db);
