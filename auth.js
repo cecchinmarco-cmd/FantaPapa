@@ -252,35 +252,23 @@ function calculateSheetProgressCore(p,votes){
  const allKnown=roles.every(k=>order[k].every(known));
  const pool=Object.fromEntries(roles.map(k=>[k,order[k].filter(valid)]));
  const candidates=(p.modules||[]).map((m,index)=>{const sizes=[1,...m.split("-").map(Number)];if(sizes.length!==4||sizes.reduce((a,b)=>a+b,0)!==11)return null;const xi={},reserve={},covered={};
- for(let i=0;i<4;i++){const k=roles[i],list=pool[k],n=sizes[i],rank=order[k].filter(id=>must.has(id)).concat(list.filter(id=>!must.has(id)&&started(id)),list.filter(id=>!must.has(id)&&!started(id)));xi[k]=rank.slice(0,n);reserve[k]=list.filter(id=>!xi[k].includes(id));covered[k]=xi[k].length===n&&(reserve[k].length>0||(p.departments?.[k]||[]).includes(n)&&xi[k].every(started))}
- const ids=roles.flatMap(k=>xi[k]);return {index,xi,reserve,covered,count:ids.length,full:roles.every((k,i)=>xi[k].length===sizes[i])&&roles.slice(1).every(k=>covered[k]),must:ids.filter(id=>must.has(id)).length,starts:ids.filter(started).length};}).filter(Boolean);
- candidates.sort((a,b)=>b.must-a.must||Number(b.full)-Number(a.full)||b.count-a.count||Number(b.covered.A)-Number(a.covered.A)||Number(b.covered.C)-Number(a.covered.C)||Number(b.covered.D)-Number(a.covered.D)||a.index-b.index);
+ for(let i=0;i<4;i++){const k=roles[i],list=pool[k],n=sizes[i],rank=order[k].filter(id=>must.has(id)).concat(list.filter(id=>!must.has(id)&&started(id)),list.filter(id=>!must.has(id)&&!started(id)));xi[k]=rank.slice(0,n);reserve[k]=list.filter(id=>!xi[k].includes(id));covered[k]=xi[k].length===n&&xi[k].every(id=>started(id)&&valid(id))&&(reserve[k].some(started)||(k!=="P"&&(p.departments?.[k]||[]).includes(n)))}
+ const ids=roles.flatMap(k=>xi[k]);return {index,xi,reserve,covered,count:ids.filter(valid).length,full:roles.every(k=>covered[k]),must:ids.filter(id=>must.has(id)).length,starts:ids.filter(id=>started(id)&&valid(id)).length,protected:roles.slice(1).map(k=>{const counts=p.departments?.[k]||[],n=xi[k].length;return counts.includes(n)&&xi[k].every(id=>started(id)&&valid(id))?counts.length-counts.indexOf(n):0;})};}).filter(Boolean);
+ candidates.sort((a,b)=>b.must-a.must||b.count-a.count||b.protected[2]-a.protected[2]||b.protected[1]-a.protected[1]||b.protected[0]-a.protected[0]||Number(b.full)-Number(a.full)||b.starts-a.starts||Number(b.covered.A)-Number(a.covered.A)||Number(b.covered.C)-Number(a.covered.C)||Number(b.covered.D)-Number(a.covered.D)||a.index-b.index);
  const c=candidates[0];if(!c)return {initial:null,final:null,initialTotal:null,finalTotal:null,votes:fv,initialIds:[],finalIds:[],provisional:true};
  const initialIds=roles.flatMap(k=>c.xi[k]).filter(valid),changes=[],reserveIds=[];
- for(const k of roles){const bench=c.reserve[k],incoming=bench.find(id=>first.has(id)&&!started(id))||bench.find(started)||bench[0];if(!incoming)continue;if((p.departments?.[k]||[]).includes(c.xi[k].length)&&k!=="P")continue;reserveIds.push(incoming);const replace=c.xi[k].filter(id=>!must.has(id)).sort((a,b)=>fv[a]-fv[b])[0];if(replace&&fv[incoming]>fv[replace])changes.push({incoming,replace,gain:fv[incoming]-fv[replace]})}
+ for(const k of roles){const bench=c.reserve[k],incoming=bench.find(id=>first.has(id))||bench.find(started)||bench[0];if(!incoming)continue;reserveIds.push(incoming);const replace=c.xi[k].filter(id=>valid(id)&&!must.has(id)).sort((a,b)=>fv[a]-fv[b])[0];if(replace&&fv[incoming]>fv[replace])changes.push({incoming,replace,gain:fv[incoming]-fv[replace]})}
  if(!allKnown){
  const finalIds=guaranteedPartialIds(p,votes);
- // A protected attack of two or three actual starters cannot be displaced
- // by a hypothetical one-striker fallback when two strikers already cover
- // the preferred formation and the current XI is complete.
- if(c.count===11&&c.xi.A.length>=2&&(p.departments?.A||[]).includes(c.xi.A.length)){
-  const protectedCounts=(p.departments?.A||[]).filter(n=>n>=2);
-  const minimum=Math.min(...protectedCounts);
-  const certain=order.A.filter(id=>started(id)&&valid(id));
-  const unknownAhead=order.A.some((id,i)=>i<order.A.indexOf(certain[minimum-1])&&!known(id));
-  if(certain.length>=minimum&&!unknownAhead&&!(p.exceptions||[]).some(e=>e.type==="must"&&order.A.includes(String(e.id)))){
-   for(const id of certain.slice(0,minimum))if(c.xi.A.includes(id)&&!finalIds.includes(id))finalIds.push(id);
-  }
- }
  // The provisional XI must show improvements already achieved, while FIN remains
  // reserved for players guaranteed across the remaining possible outcomes.
  const provisionalChanges=changes.slice().sort((a,b)=>b.gain-a.gain).slice(0,2);
  const currentIds=initialIds.map(id=>provisionalChanges.find(x=>x.replace===id)?.incoming||id);
 
- return {initial:initialIds.length,final:finalIds.length,initialTotal:sum(initialIds),finalTotal:sum(finalIds),votes:fv,initialIds,finalIds,reserveIds,currentIds,currentTotal:sum(currentIds),currentChanges:provisionalChanges,provisional:true,allKnown:false};
+ return {initial:initialIds.length,final:finalIds.length,initialTotal:sum(initialIds),finalTotal:sum(finalIds),votes:fv,initialIds,finalIds,reserveIds,module:p.modules[c.index],currentIds,currentTotal:sum(currentIds),currentChanges:provisionalChanges,provisional:true,allKnown:false};
  }
  changes.sort((a,b)=>b.gain-a.gain);const finalIds=initialIds.map(id=>changes.slice(0,2).find(c=>c.replace===id)?.incoming||id);
- return {initial:initialIds.length,final:finalIds.length,initialTotal:sum(initialIds),finalTotal:sum(finalIds),votes:fv,initialIds,finalIds,reserveIds,provisional:true,allKnown:true};
+ return {initial:initialIds.length,final:finalIds.length,initialTotal:sum(initialIds),finalTotal:sum(finalIds),votes:fv,initialIds,finalIds,reserveIds,module:p.modules[c.index],provisional:true,allKnown:true};
 }
 function guaranteedPartialIds(p,votes){
  const roles=["P","D","C","A"],must=new Set((p.exceptions||[]).filter(x=>x.type==="must").map(x=>String(x.id))),first=new Set((p.exceptions||[]).filter(x=>x.type==="first").map(x=>String(x.id)));
@@ -295,9 +283,9 @@ function guaranteedPartialIds(p,votes){
    const valid=id=>Number.isFinite(status[id]?.[2])&&["T","S"].includes(status[id]?.[0]),started=id=>status[id]?.[0]==="T",uncertain=id=>!Array.isArray(votes[id]);
    const list=base.slice();for(const pair of p.pairs||[]){const [a,b]=pair.map(String);if(!list.includes(a)||!list.includes(b))continue;const lo=Math.min(list.indexOf(a),list.indexOf(b)),hi=Math.max(list.indexOf(a),list.indexOf(b));if(!started(list[lo])&&started(list[hi]))[list[lo],list[hi]]=[list[hi],list[lo]];}
    const pool=list.filter(valid),rank=list.filter(id=>must.has(id)).concat(pool.filter(id=>!must.has(id)&&started(id)),pool.filter(id=>!must.has(id)&&!started(id)));
-   for(const n of sizes){const xi=rank.slice(0,n),bench=pool.filter(id=>!xi.includes(id)),incoming=bench.find(id=>first.has(id)&&!started(id))||bench.find(started)||bench[0],eligible=xi.filter(id=>!must.has(id)),knownEligible=eligible.filter(id=>!uncertain(id)).sort((a,b)=>status[a][2]-status[b][2]);
+   for(const n of sizes){const xi=rank.slice(0,n),bench=pool.filter(id=>!xi.includes(id)),incoming=bench.find(id=>first.has(id))||bench.find(started)||bench[0],eligible=xi.filter(id=>!must.has(id)),knownEligible=eligible.filter(id=>!uncertain(id)).sort((a,b)=>status[a][2]-status[b][2]);
     const possibleOut=[];let minGain=0,maxGain=0,guaranteedOut=null;
-    if(incoming&&eligible.length&&!(role!=="P"&&(p.departments?.[role]||[]).includes(n))){const weak=knownEligible[0];if(uncertain(incoming)||eligible.some(uncertain))maxGain=Infinity;else maxGain=Math.max(0,status[incoming][2]-status[weak][2]);
+    if(incoming&&eligible.length){const weak=knownEligible[0];if(uncertain(incoming)||eligible.some(uncertain))maxGain=Infinity;else maxGain=Math.max(0,status[incoming][2]-status[weak][2]);
      if(maxGain>0){if(weak&&(uncertain(incoming)||status[incoming][2]>status[weak][2]))possibleOut.push(weak);if(!uncertain(incoming)&&weak&&status[incoming][2]>status[weak][2]){minGain=status[incoming][2]-status[weak][2];if(!eligible.some(uncertain))guaranteedOut=weak;}}
     }
     out.push({xi:xi.filter(id=>!uncertain(id)&&valid(id)),possibleOut,incoming:incoming&&!uncertain(incoming)?incoming:null,minGain,maxGain,guaranteedOut});
