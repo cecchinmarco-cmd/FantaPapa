@@ -248,16 +248,16 @@ function calculateSheetProgressCore(p,votes){
  const roles=["P","D","C","A"],order=Object.fromEntries(roles.map(k=>[k,(p.order?.[k]||[]).map(String)])),valid=id=>Number.isFinite(votes[id]?.[2])&&["T","S"].includes(votes[id]?.[0]),started=id=>votes[id]?.[0]==="T",known=id=>Array.isArray(votes[id]),must=new Set((p.exceptions||[]).filter(x=>x.type==="must").map(x=>String(x.id))),first=new Set((p.exceptions||[]).filter(x=>x.type==="first").map(x=>String(x.id)));
  for(const pair of p.pairs||[]){const [a,b]=pair.map(String);const k=roles.find(r=>order[r].includes(a)&&order[r].includes(b));if(!k)continue;const list=order[k],lo=Math.min(list.indexOf(a),list.indexOf(b)),hi=Math.max(list.indexOf(a),list.indexOf(b));if(known(list[lo])&&!started(list[lo])&&started(list[hi]))[list[lo],list[hi]]=[list[hi],list[lo]]}
  const fv=Object.fromEntries(Object.entries(votes).filter(([id])=>valid(id)).map(([id,q])=>[id,q[2]])),sum=ids=>ids.reduce((t,id)=>t+(fv[id]??0),0);
- if(!Object.keys(fv).length)return {initial:0,final:0,initialTotal:0,finalTotal:0,votes:fv,initialIds:[],finalIds:[],provisional:true};
+ if(!Object.keys(fv).length)return {initial:0,final:0,initialTotal:0,finalTotal:0,votes:fv,initialIds:[],finalIds:[],provisional:true,allKnown:roles.every(k=>order[k].every(known))};
  const allKnown=roles.every(k=>order[k].every(known));
  const pool=Object.fromEntries(roles.map(k=>[k,order[k].filter(valid)]));
  const candidates=(p.modules||[]).map((m,index)=>{const sizes=[1,...m.split("-").map(Number)];if(sizes.length!==4||sizes.reduce((a,b)=>a+b,0)!==11)return null;const xi={},reserve={},covered={};
  for(let i=0;i<4;i++){const k=roles[i],list=pool[k],n=sizes[i],rank=order[k].filter(id=>must.has(id)).concat(list.filter(id=>!must.has(id)&&started(id)),list.filter(id=>!must.has(id)&&!started(id)));xi[k]=rank.slice(0,n);reserve[k]=list.filter(id=>!xi[k].includes(id));covered[k]=xi[k].length===n&&xi[k].every(id=>started(id)&&valid(id))&&(reserve[k].some(started)||(k!=="P"&&(p.departments?.[k]||[]).includes(n)))}
- const ids=roles.flatMap(k=>xi[k]);return {index,xi,reserve,covered,count:ids.filter(valid).length,full:roles.every(k=>covered[k]),must:ids.filter(id=>must.has(id)).length,starts:ids.filter(id=>started(id)&&valid(id)).length,protected:roles.slice(1).map(k=>{const counts=p.departments?.[k]||[],n=xi[k].length;return counts.includes(n)&&xi[k].every(id=>started(id)&&valid(id))?counts.length-counts.indexOf(n):0;})};}).filter(Boolean);
- candidates.sort((a,b)=>b.must-a.must||b.count-a.count||b.protected[2]-a.protected[2]||b.protected[1]-a.protected[1]||b.protected[0]-a.protected[0]||Number(b.full)-Number(a.full)||b.starts-a.starts||Number(b.covered.A)-Number(a.covered.A)||Number(b.covered.C)-Number(a.covered.C)||Number(b.covered.D)-Number(a.covered.D)||a.index-b.index);
+ const ids=roles.flatMap(k=>xi[k]);return {index,xi,reserve,covered,count:ids.filter(valid).length,full:roles.slice(1).every(k=>covered[k]),must:ids.filter(id=>must.has(id)).length,starts:ids.filter(id=>started(id)&&valid(id)).length,protected:roles.slice(1).map(k=>{const counts=p.departments?.[k]||[],n=xi[k].length;return counts.includes(n)&&xi[k].every(id=>started(id)&&valid(id))?counts.length-counts.indexOf(n):0;})};}).filter(Boolean);
+ candidates.sort((a,b)=>b.must-a.must||b.count-a.count||b.protected[2]-a.protected[2]||b.protected[1]-a.protected[1]||b.protected[0]-a.protected[0]||Number(b.full)-Number(a.full)||(a.full&&b.full?a.index-b.index: b.starts-a.starts||Number(b.covered.A)-Number(a.covered.A)||Number(b.covered.C)-Number(a.covered.C)||Number(b.covered.D)-Number(a.covered.D)||a.index-b.index));
  const c=candidates[0];if(!c)return {initial:null,final:null,initialTotal:null,finalTotal:null,votes:fv,initialIds:[],finalIds:[],provisional:true};
  const initialIds=roles.flatMap(k=>c.xi[k]).filter(valid),changes=[],reserveIds=[];
- for(const k of roles){const bench=c.reserve[k],incoming=bench.find(id=>first.has(id))||bench.find(started)||bench[0];if(!incoming)continue;reserveIds.push(incoming);const replace=c.xi[k].filter(id=>valid(id)&&!must.has(id)).sort((a,b)=>fv[a]-fv[b])[0];if(replace&&fv[incoming]>fv[replace])changes.push({incoming,replace,gain:fv[incoming]-fv[replace]})}
+ for(const k of roles){const bench=c.reserve[k],incoming=bench.find(id=>first.has(id)&&!started(id))||bench.find(started)||bench[0];if(!incoming)continue;reserveIds.push(incoming);const replace=c.xi[k].filter(id=>valid(id)&&!must.has(id)).sort((a,b)=>fv[a]-fv[b])[0];if(replace&&fv[incoming]>fv[replace])changes.push({incoming,replace,gain:fv[incoming]-fv[replace]})}
  if(!allKnown){
  const finalIds=guaranteedPartialIds(p,votes);
  // The provisional XI must show improvements already achieved, while FIN remains
@@ -268,7 +268,7 @@ function calculateSheetProgressCore(p,votes){
  return {initial:initialIds.length,final:finalIds.length,initialTotal:sum(initialIds),finalTotal:sum(finalIds),votes:fv,initialIds,finalIds,reserveIds,module:p.modules[c.index],currentIds,currentTotal:sum(currentIds),currentChanges:provisionalChanges,provisional:true,allKnown:false};
  }
  changes.sort((a,b)=>b.gain-a.gain);const finalIds=initialIds.map(id=>changes.slice(0,2).find(c=>c.replace===id)?.incoming||id);
- return {initial:initialIds.length,final:finalIds.length,initialTotal:sum(initialIds),finalTotal:sum(finalIds),votes:fv,initialIds,finalIds,reserveIds,module:p.modules[c.index],provisional:true,allKnown:true};
+ return {initial:initialIds.length,final:finalIds.length,initialTotal:sum(initialIds),finalTotal:sum(finalIds),votes:fv,initialIds,finalIds,reserveIds,module:p.modules[c.index],changes:changes.slice(0,2),provisional:true,allKnown:true};
 }
 function guaranteedPartialIds(p,votes){
  const roles=["P","D","C","A"],must=new Set((p.exceptions||[]).filter(x=>x.type==="must").map(x=>String(x.id))),first=new Set((p.exceptions||[]).filter(x=>x.type==="first").map(x=>String(x.id)));
@@ -283,7 +283,7 @@ function guaranteedPartialIds(p,votes){
    const valid=id=>Number.isFinite(status[id]?.[2])&&["T","S"].includes(status[id]?.[0]),started=id=>status[id]?.[0]==="T",uncertain=id=>!Array.isArray(votes[id]);
    const list=base.slice();for(const pair of p.pairs||[]){const [a,b]=pair.map(String);if(!list.includes(a)||!list.includes(b))continue;const lo=Math.min(list.indexOf(a),list.indexOf(b)),hi=Math.max(list.indexOf(a),list.indexOf(b));if(!started(list[lo])&&started(list[hi]))[list[lo],list[hi]]=[list[hi],list[lo]];}
    const pool=list.filter(valid),rank=list.filter(id=>must.has(id)).concat(pool.filter(id=>!must.has(id)&&started(id)),pool.filter(id=>!must.has(id)&&!started(id)));
-   for(const n of sizes){const xi=rank.slice(0,n),bench=pool.filter(id=>!xi.includes(id)),incoming=bench.find(id=>first.has(id))||bench.find(started)||bench[0],eligible=xi.filter(id=>!must.has(id)),knownEligible=eligible.filter(id=>!uncertain(id)).sort((a,b)=>status[a][2]-status[b][2]);
+   for(const n of sizes){const xi=rank.slice(0,n),bench=pool.filter(id=>!xi.includes(id)),incoming=bench.find(id=>first.has(id)&&!started(id))||bench.find(started)||bench[0],eligible=xi.filter(id=>valid(id)&&!must.has(id)),knownEligible=eligible.filter(id=>!uncertain(id)).sort((a,b)=>status[a][2]-status[b][2]);
     const possibleOut=[];let minGain=0,maxGain=0,guaranteedOut=null;
     if(incoming&&eligible.length){const weak=knownEligible[0];if(uncertain(incoming)||eligible.some(uncertain))maxGain=Infinity;else maxGain=Math.max(0,status[incoming][2]-status[weak][2]);
      if(maxGain>0){if(weak&&(uncertain(incoming)||status[incoming][2]>status[weak][2]))possibleOut.push(weak);if(!uncertain(incoming)&&weak&&status[incoming][2]>status[weak][2]){minGain=status[incoming][2]-status[weak][2];if(!eligible.some(uncertain))guaranteedOut=weak;}}
@@ -382,6 +382,87 @@ async function archiveApi(req,db){
  const saved=await db.prepare("SELECT payload,created FROM fp_archive_snapshots WHERE day=?").bind(day).first();if(saved)return json({...JSON.parse(saved.payload),frozen:true,created:saved.created});
  const restored=await archivePayload(db,day,rows);if(day===1&&restored.complete&&restored.source){const now=Date.now();await db.prepare("INSERT OR IGNORE INTO fp_archive_snapshots(day,payload,created) VALUES (?,?,?)").bind(day,JSON.stringify(restored),now).run();return json({...restored,frozen:true,created:now})}return json({...restored,frozen:false});
 }
+
+const fpSimSerieFixtures=[[["ATA","INT"],["BOL","UDI"],["COM","CAG"],["JUV","VEN"],["LAZ","LEC"],["MIL","FRO"],["MON","FIO"],["NAP","TOR"],["PAR","ROM"],["SAS","GEN"]],[["CAG","MIL"],["COM","JUV"],["FRO","PAR"],["INT","GEN"],["LEC","ATA"],["ROM","MON"],["SAS","NAP"],["TOR","LAZ"],["UDI","FIO"],["VEN","BOL"]],[["BOL","ROM"],["FIO","CAG"],["FRO","INT"],["GEN","TOR"],["JUV","UDI"],["LAZ","ATA"],["MIL","PAR"],["MON","COM"],["NAP","LEC"],["VEN","SAS"]],[["ATA","GEN"],["CAG","VEN"],["COM","BOL"],["INT","TOR"],["JUV","MON"],["LAZ","ROM"],["LEC","SAS"],["NAP","MIL"],["PAR","FIO"],["UDI","FRO"]],[["ATA","NAP"],["FIO","BOL"],["FRO","LAZ"],["GEN","UDI"],["LEC","INT"],["MIL","COM"],["ROM","JUV"],["SAS","PAR"],["TOR","CAG"],["VEN","MON"]],[["BOL","JUV"],["CAG","GEN"],["COM","LEC"],["FIO","LAZ"],["INT","SAS"],["MON","MIL"],["PAR","NAP"],["ROM","FRO"],["TOR","VEN"],["UDI","ATA"]],[["ATA","COM"],["FRO","BOL"],["GEN","MON"],["JUV","TOR"],["LAZ","INT"],["LEC","PAR"],["MIL","FIO"],["NAP","CAG"],["SAS","UDI"],["VEN","ROM"]],[["BOL","GEN"],["CAG","SAS"],["COM","LAZ"],["FIO","LEC"],["INT","JUV"],["MON","FRO"],["PAR","VEN"],["ROM","MIL"],["TOR","ATA"],["UDI","NAP"]],[["ATA","ROM"],["CAG","COM"],["JUV","GEN"],["LAZ","BOL"],["LEC","UDI"],["MIL","TOR"],["NAP","FIO"],["PAR","INT"],["SAS","MON"],["VEN","FRO"]],[["BOL","ATA"],["COM","NAP"],["FIO","SAS"],["FRO","MIL"],["GEN","PAR"],["INT","VEN"],["JUV","CAG"],["LEC","TOR"],["MON","LAZ"],["ROM","UDI"]],[["ATA","FIO"],["CAG","PAR"],["GEN","LEC"],["LAZ","VEN"],["MIL","JUV"],["MON","ROM"],["NAP","INT"],["SAS","COM"],["TOR","FRO"],["UDI","BOL"]],[["ATA","LAZ"],["BOL","MIL"],["COM","MON"],["FIO","UDI"],["INT","CAG"],["JUV","SAS"],["LEC","NAP"],["PAR","FRO"],["ROM","TOR"],["VEN","GEN"]],[["BOL","COM"],["CAG","LAZ"],["FRO","FIO"],["GEN","ATA"],["INT","MIL"],["MON","LEC"],["NAP","JUV"],["ROM","PAR"],["TOR","SAS"],["UDI","VEN"]],[["ATA","MON"],["COM","TOR"],["FIO","INT"],["JUV","BOL"],["LAZ","NAP"],["LEC","FRO"],["MIL","GEN"],["SAS","ROM"],["UDI","PAR"],["VEN","CAG"]],[["BOL","LEC"],["CAG","UDI"],["COM","MIL"],["FRO","NAP"],["GEN","LAZ"],["INT","ATA"],["MON","JUV"],["PAR","SAS"],["ROM","VEN"],["TOR","FIO"]],[["ATA","TOR"],["FIO","VEN"],["JUV","ROM"],["LAZ","FRO"],["LEC","COM"],["MIL","CAG"],["MON","GEN"],["NAP","PAR"],["SAS","BOL"],["UDI","INT"]],[["BOL","NAP"],["CAG","FIO"],["COM","UDI"],["FRO","MON"],["GEN","ROM"],["LAZ","JUV"],["MIL","SAS"],["PAR","LEC"],["TOR","INT"],["VEN","ATA"]],[["ATA","MIL"],["FIO","GEN"],["INT","FRO"],["JUV","COM"],["MON","BOL"],["NAP","VEN"],["PAR","LAZ"],["ROM","LEC"],["SAS","CAG"],["UDI","TOR"]],[["CAG","NAP"],["COM","FIO"],["FRO","UDI"],["GEN","INT"],["LEC","LAZ"],["MIL","MON"],["ROM","BOL"],["SAS","ATA"],["TOR","JUV"],["VEN","PAR"]],[["BOL","VEN"],["CAG","ATA"],["FIO","MIL"],["FRO","GEN"],["INT","ROM"],["JUV","LEC"],["LAZ","TOR"],["NAP","SAS"],["PAR","COM"],["UDI","MON"]],[["ATA","UDI"],["BOL","CAG"],["COM","FRO"],["FIO","PAR"],["MIL","NAP"],["MON","INT"],["ROM","LAZ"],["SAS","LEC"],["TOR","GEN"],["VEN","JUV"]]];
+const fpSimFantaFixtures=[[["Marco","Tomaso"],["Fabrizio","Alfonso"],["Paolo","Michele"],["Daniele","Cepe"]],[["Cepe","Marco"],["Michele","Daniele"],["Alfonso","Paolo"],["Tomaso","Fabrizio"]],[["Marco","Alfonso"],["Tomaso","Michele"],["Fabrizio","Cepe"],["Paolo","Daniele"]],[["Daniele","Marco"],["Cepe","Paolo"],["Michele","Fabrizio"],["Alfonso","Tomaso"]],[["Marco","Michele"],["Alfonso","Cepe"],["Tomaso","Daniele"],["Fabrizio","Paolo"]],[["Paolo","Marco"],["Daniele","Fabrizio"],["Cepe","Tomaso"],["Michele","Alfonso"]],[["Marco","Fabrizio"],["Tomaso","Paolo"],["Alfonso","Daniele"],["Cepe","Michele"]],[["Marco","Cepe"],["Daniele","Michele"],["Paolo","Alfonso"],["Fabrizio","Tomaso"]],[["Tomaso","Marco"],["Alfonso","Fabrizio"],["Michele","Paolo"],["Cepe","Daniele"]],[["Fabrizio","Marco"],["Paolo","Tomaso"],["Daniele","Alfonso"],["Michele","Cepe"]],[["Marco","Paolo"],["Fabrizio","Daniele"],["Tomaso","Cepe"],["Alfonso","Michele"]],[["Michele","Marco"],["Cepe","Alfonso"],["Daniele","Tomaso"],["Paolo","Fabrizio"]],[["Marco","Daniele"],["Paolo","Cepe"],["Fabrizio","Michele"],["Tomaso","Alfonso"]],[["Alfonso","Marco"],["Michele","Tomaso"],["Cepe","Fabrizio"],["Daniele","Paolo"]],[["Marco","Tomaso"],["Fabrizio","Alfonso"],["Paolo","Michele"],["Daniele","Cepe"]],[["Cepe","Marco"],["Michele","Daniele"],["Alfonso","Paolo"],["Tomaso","Fabrizio"]],[["Marco","Alfonso"],["Tomaso","Michele"],["Fabrizio","Cepe"],["Paolo","Daniele"]],[["Daniele","Marco"],["Cepe","Paolo"],["Michele","Fabrizio"],["Alfonso","Tomaso"]],[["Marco","Michele"],["Alfonso","Cepe"],["Tomaso","Daniele"],["Fabrizio","Paolo"]],[["Paolo","Marco"],["Daniele","Fabrizio"],["Cepe","Tomaso"],["Michele","Alfonso"]],[["Marco","Fabrizio"],["Tomaso","Paolo"],["Alfonso","Daniele"],["Cepe","Michele"]]];
+const fpGoals=points=>Math.max(0,Math.floor((points-66)/6)+1);
+function fpProject(day,progress){
+ return fpSimFantaFixtures[day-1].map(([home,away],match_no)=>{
+  const h=progress[home.toLowerCase()],a=progress[away.toLowerCase()];
+  const hp=h?.allKnown?h.finalTotal:h?.currentTotal,ap=a?.allKnown?a.finalTotal:a?.currentTotal;
+  const hf=Number.isFinite(hp)?hp+(day<=14?2:0):null,af=Number.isFinite(ap)?ap:null;
+  return {day,match_no,home,away,hf,af,hg:hf===null?null:fpGoals(hf),ag:af===null?null:fpGoals(af),complete:!!(h?.allKnown&&a?.allKnown)};
+ });
+}
+function fpSimAccess(u){return !!u&&(u.level===3||u.views.includes("statistiche")&&u.views.includes("calendario")&&u.results);}
+async function fpRoundInputs(db,day){
+ const [r,d,forms,deadline,confirmed]=await Promise.all([
+ db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first(),
+ db.prepare("SELECT payload FROM fp_daily_stats WHERE id=1").first(),
+ db.prepare("SELECT owner,payload FROM fp_formations WHERE day=?").bind(day).all(),
+ db.prepare("SELECT kickoff FROM fp_deadlines WHERE day=?").bind(day).first(),
+ db.prepare("SELECT COUNT(*) AS n FROM fp_results WHERE day=? AND confirmed=1").bind(day).first()]);
+ const roster=r?JSON.parse(r.payload).players:[],daily=d?JSON.parse(d.payload):null,
+ history=new Map((daily?.players||[]).map(p=>[String(p.id),p.history?.[day+10]])),
+ owners=Object.fromEntries(forms.results.map(f=>[f.owner,JSON.parse(f.payload)]));
+ return {roster,daily,history,owners,deadline,confirmed:confirmed?.n||0};
+}
+function fpRoundProgress(inputs,day,overrides=null){
+ const out={};
+ for(const n of fpSimFantaFixtures[day-1].flat()){
+  const owner=n.toLowerCase(),p=inputs.owners[owner];if(!p)continue;
+  const ids=Object.values(p.order||{}).flat().map(String);
+  const votes=Object.fromEntries(ids.map(id=>[id,overrides?overrides[id]:inputs.history.get(id)]));
+  out[owner]=calculateSheetProgress(p,votes);
+ }
+ return out;
+}
+async function fpSimApi(req,db){
+ const u=await permissions(db,await session(req,db));if(!fpSimAccess(u))return json({error:"Simulatore non autorizzato"},403);
+ const day=Number(new URL(req.url).searchParams.get("day"));if(!Number.isInteger(day)||day<1||day>21)return json({error:"Giornata non valida"},400);
+ const input=await fpRoundInputs(db,day);
+ if(!input.deadline||input.deadline.kickoff>Date.now()||input.confirmed)return json({error:"Simulazione disponibile dopo la chiusura delle consegne e prima della convalida"},409);
+ await db.prepare("CREATE TABLE IF NOT EXISTS fp_verified_matches(day INTEGER NOT NULL, match_no INTEGER NOT NULL, verified INTEGER NOT NULL, PRIMARY KEY(day,match_no))").run();
+ const fixtures=fpSimSerieFixtures[day-1]||[],record=await db.prepare("SELECT match_no,verified FROM fp_verified_matches WHERE day=?").bind(day).all();
+ const complete=completedStatsThrough(input.daily)>=day+11;
+ let verified=new Set(complete?fixtures.map((_,i)=>i):record.results.filter(x=>x.verified).map(x=>x.match_no));
+ let body={};if(req.method==="POST"){if(req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Origine non valida"},403);const raw=await req.text();if(raw.length>60000)return json({error:"Dati troppo grandi"},413);try{body=JSON.parse(raw)}catch{return json({error:"Dati non validi"},400)}}
+ else if(req.method!=="GET")return json({error:"Metodo non consentito"},405);
+ if(body.action==="verify"){
+  if(u.level!==3||complete||!Number.isInteger(body.match)||!fixtures[body.match]||typeof body.verified!=="boolean")return json({error:"Verifica non consentita"},403);
+  const teams=fixtures[body.match];const teamPlayers=input.roster.filter(p=>teams.includes(p.team));
+  if(body.verified&&(!teamPlayers.length||teamPlayers.some(p=>!Array.isArray(input.history.get(String(p.id))))))return json({error:"Mancano voti o presenze importati per questa partita"},409);
+  await db.prepare("INSERT INTO fp_verified_matches(day,match_no,verified) VALUES (?,?,?) ON CONFLICT(day,match_no) DO UPDATE SET verified=excluded.verified").bind(day,body.match,+body.verified).run();
+  if(body.verified)verified.add(body.match);else verified.delete(body.match);
+ }
+ const ids=new Set(Object.values(input.owners).flatMap(p=>Object.values(p.order||{}).flat().map(String)));
+ const roster=input.roster.filter(p=>ids.has(String(p.id))).map(p=>{const id=String(p.id),match=fixtures.findIndex(f=>f.includes(p.team)),real=verified.has(match),q=real?input.history.get(id):undefined;return {id,name:p.name,team:p.team,role:p.role,owner:p.owner,match,real,presence:q?.[0]??null,fv:Number.isFinite(q?.[2])?q[2]:null,known:Array.isArray(q)};});
+ if(roster.length!==ids.size)return json({error:"Rose o abbinamenti incompleti"},409);
+ const pending=roster.filter(p=>!p.real),map={};
+ for(const p of roster)if(p.real&&p.known)map[p.id]=input.history.get(p.id);
+ const overrides=body.overrides||{};
+ if(typeof overrides!=="object"||Array.isArray(overrides)||Object.keys(overrides).length>200)return json({error:"Simulazione non valida"},400);
+ const pendingIds=new Set(pending.map(p=>p.id));for(const [id,q] of Object.entries(overrides)){if(!pendingIds.has(id))continue;if(!Array.isArray(q)||!["T","S","-"].includes(q[0])||!(q[1]===null||Number.isFinite(q[1])&&Math.abs(q[1])<=100))return json({error:"Fantavoto simulato non valido"},400);}
+ for(const p of pending){const q=overrides[p.id]||["T",6];map[p.id]=[q[0],null,q[0]==="-"?null:q[1]];}
+ const progress=fpRoundProgress(input,day,map);
+ return json({day,admin:u.level===3,players:roster,fixtures:fixtures.map((teams,i)=>({teams,verified:verified.has(i)})),progress,rows:fpProject(day,progress),simulation:true,complete});
+}
+async function fpValidationPreview(db,day){
+ const input=await fpRoundInputs(db,day);
+ if(day===1){const rows=(await db.prepare("SELECT * FROM fp_results WHERE day=1 ORDER BY match_no").all()).results;const snap=await archivePayload(db,day,rows);if(snap.reconstructed&&snap.complete&&snap.source)return {ready:true,rows,legacy:true};}
+ if(!input.deadline||input.deadline.kickoff>Date.now())return {ready:false,reason:"Consegne non chiuse",rows:[]};
+ if(completedStatsThrough(input.daily)<day+11)return {ready:false,reason:"Importare i voti reali completi e contrassegnare la giornata Serie A come conclusa",rows:[]};
+ if(pendingPenaltyCases(input.daily).some(p=>p.day===day+11&&input.daily.penaltyReviews?.[p.key]?.length!==p.extra))return {ready:false,reason:"Prima assegnare i bonus rigori non subiti",rows:[]};
+ const progress=fpRoundProgress(input,day),rows=fpProject(day,progress),ready=rows.every(r=>r.complete)&&Object.keys(progress).length===8;
+ return {ready,reason:ready?null:"Formazioni o voti reali incompleti",rows,progress};
+}
+async function fpValidationApi(req,db){
+ const u=await permissions(db,await session(req,db));if(u?.level!==3||req.method!=="GET")return json({error:"Accesso riservato"},403);
+ const day=Number(new URL(req.url).searchParams.get("day"));if(!Number.isInteger(day)||day<1||day>21)return json({error:"Giornata non valida"},400);
+ const preview=await fpValidationPreview(db,day),stored=(await db.prepare("SELECT * FROM fp_results WHERE day=? ORDER BY match_no").bind(day).all()).results;
+ return json({...preview,stored,signature:JSON.stringify(preview.rows.map(r=>[r.match_no,r.hf,r.af,r.hg,r.ag]))});
+}
+
 async function resultsApi(req,db){
 const u=await permissions(db,await session(req,db));if(!u)return json({error:"Effettua l'accesso"},401);
 if(u.level!==3&&!["calendario","classifica","archivio"].some(s=>u.views.includes(s)))return json({error:"Non autorizzato"},403);
@@ -392,6 +473,15 @@ if(req.method==="POST"){
 if(u.level!==3||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Non autorizzato"},403);
 let b;try{b=await req.json()}catch{return json({error:"Dati non validi"},400)}
 if(!Number.isInteger(b.day)||b.day<1||b.day>21||!(b.match===null||Number.isInteger(b.match)&&b.match>=0&&b.match<4)||typeof b.confirmed!=="boolean"||(b.match===null&&!b.confirmed))return json({error:"Operazione non valida"},400);
+if(b.confirmed&&b.day>1){
+ const preview=await fpValidationPreview(db,b.day);if(!preview.ready)return json({error:preview.reason||"Conteggi incompleti"},409);
+ const signature=JSON.stringify(preview.rows.map(r=>[r.match_no,r.hf,r.af,r.hg,r.ag]));
+ if(b.signature!==signature)return json({error:"Conteggi modificati: ricaricare l’anteprima"},409);
+ const selected=preview.rows.filter(r=>b.match===null||r.match_no===b.match),existing=(await db.prepare("SELECT * FROM fp_results WHERE day=?").bind(b.day).all()).results;
+ if(selected.some(r=>existing.some(x=>x.match_no===r.match_no&&x.confirmed&&(x.hf!==r.hf||x.af!==r.af||x.hg!==r.hg||x.ag!==r.ag))))return json({error:"Riaprire prima i risultati già convalidati e discordanti"},409);
+ const now=Date.now();
+ await db.batch(selected.map(r=>db.prepare("INSERT INTO fp_results(day,match_no,home,away,hg,ag,hf,af,confirmed,updated,actor) VALUES (?,?,?,?,?,?,?,?,0,?,?) ON CONFLICT(day,match_no) DO UPDATE SET home=excluded.home,away=excluded.away,hg=excluded.hg,ag=excluded.ag,hf=excluded.hf,af=excluded.af,updated=excluded.updated,actor=excluded.actor WHERE fp_results.confirmed=0").bind(r.day,r.match_no,r.home,r.away,r.hg,r.ag,r.hf,r.af,now,u.username)));
+}
 const available=(await db.prepare("SELECT match_no FROM fp_results WHERE day=?").bind(b.day).all()).results;if(b.match===null?available.length!==4:!available.some(r=>r.match_no===b.match))return json({error:"Risultati della giornata non ancora disponibili"},409);
 if(b.confirmed){const dr=await db.prepare("SELECT payload FROM fp_daily_stats WHERE id=1").first();if(dr){const d=JSON.parse(dr.payload);if(pendingPenaltyCases(d).some(p=>p.day===b.day+11&&d.penaltyReviews?.[p.key]?.length!==p.extra))return json({error:"Prima assegnare i bonus rigori non subiti"},409);}}
 const now=Date.now(),args=[+b.confirmed,now,u.username,b.day],sql="UPDATE fp_results SET confirmed=?,updated=?,actor=? WHERE day=?"+(b.match===null?"":" AND match_no=?");
@@ -486,6 +576,8 @@ if(path==='/api/auth/results')return await resultsApi(req,db);
 if(path==='/api/auth/archive-day')return await archiveApi(req,db);
 if(path==='/api/auth/xi-progress')return await xiProgressApi(req,db);
 if(path==='/api/auth/penalty-review')return await penaltyReviewApi(req,db);
+if(path==='/api/auth/simulation')return await fpSimApi(req,db);
+if(path==='/api/auth/validation-preview')return await fpValidationApi(req,db);
 if(path==='/api/auth/formation-progress')return await formationProgressApi(req,db);
 if(path.startsWith('/api/auth/formation'))return await formationApi(req,db,path);
 if(path==='/api/auth/rosters'||path==='/api/auth/rosters/import'||path==='/api/auth/stats/import')return await rosterApi(req,db,path);
