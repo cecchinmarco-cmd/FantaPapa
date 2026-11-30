@@ -26,4 +26,25 @@ check("Senza voto ordinario: riserva utile",()=>{const x=base();x.D[0]=T(null);c
 check("Nessuna riserva: inferiorità numerica",()=>{const x=base();x.A=[T(6),N,N,N,N,N];const r=calc(...make(x,{},[],["3-4-3"]));assert.equal(r.final,9);});
 check("Fasce e fattore campo",()=>{assert.deepEqual([65.5,66,71.5,72,77.5,78].map(fpGoals),[0,1,1,2,2,3]);const p=Object.fromEntries(["marco","tomaso","fabrizio","alfonso","paolo","michele","daniele","cepe"].map(k=>[k,{allKnown:true,finalTotal:76}]));assert.equal(fpProject(2,p)[0].hf,78);assert.equal(fpProject(2,p)[0].hg,3);assert.equal(fpProject(15,p)[0].hf,76);});
 check("Permessi simulatore",()=>{assert.equal(fpSimAccess({level:1,views:["statistiche","calendario"],results:true}),true);assert.equal(fpSimAccess({level:1,views:["calendario"],results:true}),false);assert.equal(fpSimAccess({level:1,views:["statistiche","calendario"],results:false}),false);assert.equal(fpSimAccess({level:3}),true);});
+
+// Regression across the actual PDF renderer, not just the lineup engine.
+check("Daniele partial: PDF renders Castro in FIN*, Adams out, 77 points",()=>{
+ const [p,v]=make({P:[T(6),T(2.5),N],D:[T(7),N,T(5),T(6),T(6),T(5.5),N,T(5.5)],C:[T(6),T(7),T(6),T(6),T(5.5),N,T(6),N],A:[S(9),T(11.5),T(6.5),T(5.5),S(5),S(5.5)]},{A:[3,2,1]},[{type:"first",id:"A0"}],["3-4-3","4-3-3","3-5-2","4-4-2","5-3-2","4-5-1","5-4-1"]);
+ delete v.D6;delete v.C7;delete v.A5;
+ const progress=calc(p,v);
+ const html=readFileSync(new URL("../public/index.html",import.meta.url),"utf8");
+ const slice=(a,b)=>html.slice(html.indexOf(a),html.indexOf(b,html.indexOf(a)+1));
+ const adapter=slice("function sheetProgress(","function htmlSheetProgress("),marks=slice("function rowMarks(","function htmlMark("),drawMark=slice("function drawPdfMark(","\n"),pdf=slice("function formationPdf(","\nfunction ");
+ const calls=[],canvas={text:(...x)=>calls.push(["text",...x]),rect:(...x)=>calls.push(["rect",...x]),arrow:(...x)=>calls.push(["arrow",...x]),symbol:()=>{},dot:()=>{},line:()=>{},done:()=>calls};
+ const {sheetProgress,rowMarks,formationPdf}=Function("pdfCanvas","fixedPdf","actorDot","compactStamp","fmt","fpPairShape","pdfMatchEvents","presenceColor","progressLabel",[adapter,marks,drawMark,pdf,"return {sheetProgress,rowMarks,formationPdf}"].join("\n"))(()=>canvas,x=>x,()=>null,()=>"",String,()=>0,()=>0,()=>null,n=>String(n)+"/11");
+ const pr=sheetProgress({progress}),c=rowMarks(pr,"A0"),ad=rowMarks(pr,"A3");
+ assert.equal(c.fin,9);assert.equal(c.inc,true);assert.equal(ad.fin,null);assert.equal(ad.out,true);assert.equal(pr.finalTotal,77);
+ const players=Object.values(p.order).flat().map(id=>({id,name:id==="A0"?"Castro":id==="A3"?"Akor Adams":id,team:""}));
+ formationPdf(2,[["Daniele","Michele"]],{daniele:{formation:{payload:p},players,progress}},{label:"test"});
+ const cy=calls.find(x=>x[0]==="text"&&x[3]==="Castro")[2],ay=calls.find(x=>x[0]==="text"&&x[3]==="Akor Adams")[2],near=(a,b)=>Math.abs(a-b)<5;
+ assert.ok(calls.some(x=>x[0]==="arrow"&&near(x[2],cy)&&x[4]===true));
+ assert.ok(calls.some(x=>x[0]==="arrow"&&near(x[2],ay)&&x[4]===false));
+ assert.ok(calls.some(x=>x[0]==="text"&&near(x[2],cy)&&x[3]==="9"&&x[6]==="32825c"));
+});
+
 for(const [name,fn] of cases)test(name,fn);
