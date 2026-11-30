@@ -125,9 +125,10 @@ async function voteExcelApi(req,db){
  for(const p of next.players)while(p.history.length<day)p.history.push(null);
  next.through=day;const complete=b.complete===true;if(complete&&(teams.length!==20||matched.length!==base.players.length||unresolved.length))return json({error:"Giornata non completabile: servono 20 squadre, tutti i giocatori abbinati e nessun rigore da verificare"},409);next.completedThrough=complete?day:completedStatsThrough(current);
  next.imports={...(next.imports||{})};for(const [k,v] of Object.entries(next.imports))if(Number(v.day||k.match(/^g(\d+)/i)?.[1])===day&&k!==key)next.imports[k]={...v,unresolvedPenalties:[]};next.imports[key]={day,source:"players_stats-Excel",matched:Object.entries(eventMap).map(([id,events])=>({id,events})),unmatched,ambiguous,unresolvedPenalties:unresolved,partial:!complete};
- const result={day,teams,matched:matched.length,unmatched,ambiguous,unresolved,complete};if(b.preview!==false)return json({...result,preview:true});
+ const verifiedMatches=[];if(b.real===true||complete){const matchedIds=new Set(matched.filter(({r,z})=>r.team===z.team).map(({r})=>String(r.id)));for(const [i,pair] of (fpSimSerieFixtures[day-12]||[]).entries()){const list=base.players.filter(p=>pair.includes(p.team));if(pair.every(t=>teams.includes(t))&&list.length&&list.every(p=>matchedIds.has(String(p.id))))verifiedMatches.push(i);}}
+ const result={day,teams,matched:matched.length,unmatched,ambiguous,unresolved,complete,verifiedMatches:verifiedMatches.length};if(b.preview!==false)return json({...result,preview:true});
  await eventSchema(db);const oldEvents=await db.prepare("SELECT payload FROM fp_daily_events WHERE day=?").bind(day).first(),events={...(oldEvents?JSON.parse(oldEvents.payload):{})};for(const [id,e] of Object.entries(eventMap))events[id]=pdfEventFields.map(k=>e[k]??null);
- const payload=JSON.stringify(next),now=Date.now();const writes=await db.batch([db.prepare("UPDATE fp_daily_stats SET payload=?,updated=? WHERE id=1 AND payload=?").bind(payload,now,d.payload),db.prepare("INSERT INTO fp_daily_events(day,payload,updated) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM fp_daily_stats WHERE id=1 AND payload=?) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload,updated=excluded.updated").bind(day,JSON.stringify(events),now,payload),db.prepare("INSERT INTO fp_audit(actor,action,detail,created) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM fp_daily_stats WHERE id=1 AND payload=?)").bind(u.username,"excel_votes_import",JSON.stringify(result),now,payload)]);if(!writes[0].meta?.changes)return json({error:"Dati modificati nel frattempo: ripetere l’anteprima"},409);return json({...result,ok:true});
+ const payload=JSON.stringify(next),now=Date.now();await fpVerifiedSchema(db);const nextHistory=new Map(next.players.map(p=>[String(p.id),p.history?.[day-1]]));const verifiedWrites=[];for(const i of verifiedMatches){const fingerprint=await fpMatchFingerprint(base.players,nextHistory,fpSimSerieFixtures[day-12][i]);if(fingerprint)verifiedWrites.push(db.prepare("INSERT INTO fp_verified_match_votes(day,match_no,fingerprint) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM fp_daily_stats WHERE id=1 AND payload=?) ON CONFLICT(day,match_no) DO UPDATE SET fingerprint=excluded.fingerprint").bind(day-11,i,fingerprint,payload));}const writes=await db.batch([db.prepare("UPDATE fp_daily_stats SET payload=?,updated=? WHERE id=1 AND payload=?").bind(payload,now,d.payload),db.prepare("INSERT INTO fp_daily_events(day,payload,updated) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM fp_daily_stats WHERE id=1 AND payload=?) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload,updated=excluded.updated").bind(day,JSON.stringify(events),now,payload),db.prepare("INSERT INTO fp_audit(actor,action,detail,created) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM fp_daily_stats WHERE id=1 AND payload=?)").bind(u.username,"excel_votes_import",JSON.stringify(result),now,payload),...verifiedWrites]);if(!writes[0].meta?.changes)return json({error:"Dati modificati nel frattempo: ripetere l’anteprima"},409);return json({...result,ok:true});
 }
 
 async function dailyStats(req,db,u,path){
@@ -395,6 +396,12 @@ function fpProject(day,progress){
  });
 }
 function fpSimAccess(u){return !!u&&(u.level===3||u.views.includes("statistiche")&&u.views.includes("calendario")&&u.results);}
+async function fpVerifiedSchema(db){await db.prepare("CREATE TABLE IF NOT EXISTS fp_verified_match_votes(day INTEGER NOT NULL, match_no INTEGER NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(day,match_no))").run();}
+async function fpMatchFingerprint(roster,history,teams){
+ const list=roster.filter(p=>teams.includes(p.team)).map(p=>[String(p.id),p.team,history.get(String(p.id))]).sort((a,b)=>a[0].localeCompare(b[0]));
+ if(!list.length||list.some(p=>!Array.isArray(p[2])))return null;
+ return digest(JSON.stringify(list));
+}
 async function fpRoundInputs(db,day){
  const [r,d,forms,deadline,confirmed]=await Promise.all([
  db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first(),
@@ -422,22 +429,23 @@ async function fpSimApi(req,db){
  const day=Number(new URL(req.url).searchParams.get("day"));if(!Number.isInteger(day)||day<1||day>21)return json({error:"Giornata non valida"},400);
  const input=await fpRoundInputs(db,day);
  if(!input.deadline||input.deadline.kickoff>Date.now()||input.confirmed)return json({error:"Simulazione disponibile dopo la chiusura delle consegne e prima della convalida"},409);
- await db.prepare("CREATE TABLE IF NOT EXISTS fp_verified_matches(day INTEGER NOT NULL, match_no INTEGER NOT NULL, verified INTEGER NOT NULL, PRIMARY KEY(day,match_no))").run();
- const fixtures=fpSimSerieFixtures[day-1]||[],record=await db.prepare("SELECT match_no,verified FROM fp_verified_matches WHERE day=?").bind(day).all();
- const complete=completedStatsThrough(input.daily)>=day+11;
- let verified=new Set(complete?fixtures.map((_,i)=>i):record.results.filter(x=>x.verified).map(x=>x.match_no));
+ await fpVerifiedSchema(db);
+ const fixtures=fpSimSerieFixtures[day-1]||[],record=await db.prepare("SELECT match_no,fingerprint FROM fp_verified_match_votes WHERE day=?").bind(day).all();
+ const complete=completedStatsThrough(input.daily)>=day+11, fingerprints=await Promise.all(fixtures.map(teams=>fpMatchFingerprint(input.roster,input.history,teams)));
+ let verified=new Set(complete?fixtures.map((_,i)=>i):record.results.filter(x=>fingerprints[x.match_no]&&x.fingerprint===fingerprints[x.match_no]).map(x=>x.match_no));
  let body={};if(req.method==="POST"){if(req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Origine non valida"},403);const raw=await req.text();if(raw.length>60000)return json({error:"Dati troppo grandi"},413);try{body=JSON.parse(raw)}catch{return json({error:"Dati non validi"},400)}}
  else if(req.method!=="GET")return json({error:"Metodo non consentito"},405);
  if(body.action==="verify"){
   if(u.level!==3||complete||!Number.isInteger(body.match)||!fixtures[body.match]||typeof body.verified!=="boolean")return json({error:"Verifica non consentita"},403);
-  const teams=fixtures[body.match];const teamPlayers=input.roster.filter(p=>teams.includes(p.team));
-  if(body.verified&&(!teamPlayers.length||teamPlayers.some(p=>!Array.isArray(input.history.get(String(p.id))))))return json({error:"Mancano voti o presenze importati per questa partita"},409);
-  await db.prepare("INSERT INTO fp_verified_matches(day,match_no,verified) VALUES (?,?,?) ON CONFLICT(day,match_no) DO UPDATE SET verified=excluded.verified").bind(day,body.match,+body.verified).run();
+  const fingerprint=fingerprints[body.match];
+  if(body.verified&&!fingerprint)return json({error:"Mancano voti o presenze importati per questa partita"},409);
+  if(body.verified)await db.prepare("INSERT INTO fp_verified_match_votes(day,match_no,fingerprint) VALUES (?,?,?) ON CONFLICT(day,match_no) DO UPDATE SET fingerprint=excluded.fingerprint").bind(day,body.match,fingerprint).run();
+  else await db.prepare("DELETE FROM fp_verified_match_votes WHERE day=? AND match_no=?").bind(day,body.match).run();
   if(body.verified)verified.add(body.match);else verified.delete(body.match);
  }
  const ids=new Set(Object.values(input.owners).flatMap(p=>Object.values(p.order||{}).flat().map(String)));
  const roster=input.roster.filter(p=>ids.has(String(p.id))).map(p=>{const id=String(p.id),match=fixtures.findIndex(f=>f.includes(p.team)),real=verified.has(match),q=real?input.history.get(id):undefined;return {id,name:p.name,team:p.team,role:p.role,owner:p.owner,match,real,presence:q?.[0]??null,fv:Number.isFinite(q?.[2])?q[2]:null,known:Array.isArray(q)};});
- if(roster.length!==ids.size)return json({error:"Rose o abbinamenti incompleti"},409);
+ if(roster.length!==ids.size||roster.some(p=>p.match<0))return json({error:"Rose o abbinamenti Serie A incompleti"},409);
  const pending=roster.filter(p=>!p.real),map={};
  for(const p of roster)if(p.real&&p.known)map[p.id]=input.history.get(p.id);
  const overrides=body.overrides||{};
