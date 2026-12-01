@@ -591,8 +591,10 @@ async function fpLeagueLedgerApi(req,db){
  if(req.method==="GET"){const q=await db.prepare("SELECT owner,fee,prize_cents,updated FROM fp_league_ledger WHERE season=?").bind(season).all();return json({season,rows:owners.map(owner=>q.results.find(r=>r.owner===owner)||{owner,fee:"unknown",prize_cents:0,updated:null})});}
  if(req.method!=="POST"||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Richiesta non consentita"},403);
  let b;try{b=await req.json()}catch{return json({error:"Dati non validi"},400)}
- if(!owners.includes(b.owner)||!["unknown","paid","unpaid"].includes(b.fee)||!Number.isInteger(b.prize_cents)||b.prize_cents<0||b.prize_cents>20000)return json({error:"Dati non validi"},400);
- await db.prepare("INSERT INTO fp_league_ledger(season,owner,fee,prize_cents,updated) VALUES (?,?,?,?,?) ON CONFLICT(season,owner) DO UPDATE SET fee=excluded.fee,prize_cents=excluded.prize_cents,updated=excluded.updated").bind(season,b.owner,b.fee,b.prize_cents,Date.now()).run();return json({ok:true});
+ const rows=Array.isArray(b?.rows)?b.rows:[b];
+ if(!rows.length||rows.length>owners.length||new Set(rows.map(r=>r?.owner)).size!==rows.length||rows.some(r=>!r||!owners.includes(r.owner)||!["unknown","paid","unpaid"].includes(r.fee)||!Number.isInteger(r.prize_cents)||r.prize_cents<0||r.prize_cents>20000))return json({error:"Dati non validi"},400);
+ const now=Date.now();
+ await db.batch(rows.map(r=>db.prepare("INSERT INTO fp_league_ledger(season,owner,fee,prize_cents,updated) VALUES (?,?,?,?,?) ON CONFLICT(season,owner) DO UPDATE SET fee=excluded.fee,prize_cents=excluded.prize_cents,updated=excluded.updated").bind(season,r.owner,r.fee,r.prize_cents,now)));return json({ok:true});
 }
 async function fpBoardApi(req,db){
  const u=await permissions(db,await session(req,db));if(!u||!u.views.includes("bacheca"))return json({error:"Accesso non autorizzato"},403);
