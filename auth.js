@@ -513,7 +513,7 @@ await db.batch(seed.map((r,i)=>db.prepare("INSERT OR IGNORE INTO fp_results(day,
 if(req.method==="POST"){
 if(u.level!==3||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Non autorizzato"},403);
 let b;try{b=await req.json()}catch{return json({error:"Dati non validi"},400)}
-if(!Number.isInteger(b.day)||b.day<1||b.day>21||!(b.match===null||Number.isInteger(b.match)&&b.match>=0&&b.match<4)||typeof b.confirmed!=="boolean"||(b.match===null&&!b.confirmed))return json({error:"Operazione non valida"},400);
+if(!Number.isInteger(b.day)||b.day<1||b.day>21||!(b.match===null||Number.isInteger(b.match)&&b.match>=0&&b.match<4)||typeof b.confirmed!=="boolean")return json({error:"Operazione non valida"},400);
 if(b.confirmed&&b.day>1){
  const preview=await fpValidationPreview(db,b.day);if(!preview.ready)return json({error:preview.reason||"Conteggi incompleti"},409);
  const signature=JSON.stringify(preview.rows.map(r=>[r.match_no,r.hf,r.af,r.hg,r.ag]));
