@@ -453,12 +453,16 @@ function fpSimulationRealMatches(day,fixtures,roster,history,records,fingerprint
   return roster.some(p=>pair.includes(p.team)&&Array.isArray(history.get(String(p.id))))?[i]:[];
  }));
 }
+function fpRealVotesComplete(input,day){
+ if(completedStatsThrough(input.daily)>=day+11)return true;
+ const direct=input.daily?.imports?.["g"+(day+11)+"ExcelDirect"],teams=new Set(direct?.teams||[]),fixtures=fpSimSerieFixtures[day-1]||[];
+ return input.daily?.through>=day+11&&direct?.real===true&&teams.size===20&&fixtures.length===10&&fixtures.every(pair=>pair.every(t=>teams.has(t)))&&!direct.unmatched?.length&&!direct.ambiguous?.length&&!direct.unresolvedPenalties?.length&&input.roster.length>0&&input.roster.every(p=>Array.isArray(input.history.get(String(p.id))));
+}
 function fpSimulationAvailability(input,day,now=Date.now()){
  if(input.confirmed)return {enabled:false,reason:"Risultati convalidati"};
  if(!input.deadline||!Number.isFinite(input.deadline.kickoff))return {enabled:false,reason:"Orario di inizio non disponibile"};
  if(input.deadline.kickoff>now)return {enabled:false,reason:"Disponibile all’inizio della prima partita"};
- const direct=input.daily?.imports?.["g"+(day+11)+"ExcelDirect"],teams=new Set(direct?.teams||[]);
- if(completedStatsThrough(input.daily)>=day+11||(direct?.real===true&&teams.size===20&&(fpSimSerieFixtures[day-1]||[]).length===10&&fpSimSerieFixtures[day-1].every(pair=>pair.every(t=>teams.has(t)))&&!direct.unmatched?.length&&!direct.ambiguous?.length&&!direct.unresolvedPenalties?.length))return {enabled:false,reason:"Tutti i voti acquisiti"};
+ if(fpRealVotesComplete(input,day))return {enabled:false,reason:"Tutti i voti acquisiti"};
  return {enabled:true,reason:""};
 }
 async function fpSimApi(req,db){
@@ -470,7 +474,7 @@ async function fpSimApi(req,db){
  if(!availability.enabled)return json({error:availability.reason,simulationClosed:true},409);
  await fpVerifiedSchema(db);
  const fixtures=fpSimSerieFixtures[day-1]||[],record=await db.prepare("SELECT match_no,fingerprint FROM fp_verified_match_votes WHERE day=?").bind(day).all();
- const complete=completedStatsThrough(input.daily)>=day+11, fingerprints=await Promise.all(fixtures.map(teams=>fpMatchFingerprint(input.roster,input.history,teams)));
+ const complete=fpRealVotesComplete(input,day), fingerprints=await Promise.all(fixtures.map(teams=>fpMatchFingerprint(input.roster,input.history,teams)));
  const verified=fpSimulationRealMatches(day,fixtures,input.roster,input.history,record.results,fingerprints,complete);
  let body={};if(req.method==="POST"){if(req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Origine non valida"},403);const raw=await req.text();if(raw.length>60000)return json({error:"Dati troppo grandi"},413);try{body=JSON.parse(raw)}catch{return json({error:"Dati non validi"},400)}}
  else if(req.method!=="GET")return json({error:"Metodo non consentito"},405);
@@ -492,7 +496,7 @@ async function fpValidationPreview(db,day){
  const input=await fpRoundInputs(db,day);
  if(day===1){const rows=(await db.prepare("SELECT * FROM fp_results WHERE day=1 ORDER BY match_no").all()).results;const snap=await archivePayload(db,day,rows);if(snap.reconstructed&&snap.complete&&snap.source)return {ready:true,rows,legacy:true};}
  if(!input.deadline||input.deadline.kickoff>Date.now())return {ready:false,reason:"Consegne non chiuse",rows:[]};
- if(completedStatsThrough(input.daily)<day+11)return {ready:false,reason:"Importare i voti reali completi e contrassegnare la giornata Serie A come conclusa",rows:[]};
+ if(!fpRealVotesComplete(input,day))return {ready:false,reason:"Voti reali incompleti: acquisire soltanto i dati mancanti o correggere gli abbinamenti",rows:[]};
  if(pendingPenaltyCases(input.daily).some(p=>p.day===day+11&&input.daily.penaltyReviews?.[p.key]?.length!==p.extra))return {ready:false,reason:"Prima assegnare i bonus rigori non subiti",rows:[]};
  const progress=fpRoundProgress(input,day),rows=fpProject(day,progress),ready=rows.every(r=>r.complete)&&Object.keys(progress).length===8;
  return {ready,reason:ready?null:"Formazioni o voti reali incompleti",rows,progress};
@@ -530,7 +534,7 @@ if(b.match!==null)args.push(b.match);
 await archiveSchema(db);
 const ops=[db.prepare(sql).bind(...args),db.prepare("INSERT INTO fp_audit(actor,action,detail,created) VALUES (?,?,?,?)").bind(u.username,b.confirmed?"result_confirm":"result_reopen",JSON.stringify(b),now)];
 if(!b.confirmed){ops.push(db.prepare("DELETE FROM fp_archive_snapshots WHERE day=?").bind(b.day));const dr=await db.prepare("SELECT payload FROM fp_daily_stats WHERE id=1").first();if(dr){const daily=JSON.parse(dr.payload),serieDay=b.day+11;if(daily.through===serieDay&&completedStatsThrough(daily)===serieDay){daily.completedThrough=serieDay-1;ops.push(db.prepare("UPDATE fp_daily_stats SET payload=?,updated=? WHERE id=1 AND payload=?").bind(JSON.stringify(daily),now,dr.payload));}}}
-if(b.confirmed){const predicted=(await db.prepare("SELECT * FROM fp_results WHERE day=? ORDER BY match_no").bind(b.day).all()).results.map(r=>(b.match===null||r.match_no===b.match)?{...r,confirmed:1,updated:now,actor:u.username}:r);if(predicted.length===4&&predicted.every(r=>r.confirmed)){const snap=await archivePayload(db,b.day,predicted);if(snap.complete){snap.reconstructed=false;ops.push(db.prepare("INSERT OR IGNORE INTO fp_archive_snapshots(day,payload,created) VALUES (?,?,?)").bind(b.day,JSON.stringify(snap),now));}}}
+if(b.confirmed){const predicted=(await db.prepare("SELECT * FROM fp_results WHERE day=? ORDER BY match_no").bind(b.day).all()).results.map(r=>(b.match===null||r.match_no===b.match)?{...r,confirmed:1,updated:now,actor:u.username}:r);if(predicted.length===4&&predicted.every(r=>r.confirmed)){const dr=await db.prepare("SELECT payload FROM fp_daily_stats WHERE id=1").first();if(dr&&b.day>1){const daily=JSON.parse(dr.payload),serieDay=b.day+11;if(completedStatsThrough(daily)<serieDay){const input=await fpRoundInputs(db,b.day);if(!fpRealVotesComplete(input,b.day)||JSON.stringify(input.daily)!==JSON.stringify(daily))return json({error:"Voti modificati: aggiornare la convalida"},409);daily.completedThrough=serieDay;ops.push(db.prepare("UPDATE fp_daily_stats SET payload=?,updated=? WHERE id=1 AND payload=?").bind(JSON.stringify(daily),now,dr.payload));}}const snap=await archivePayload(db,b.day,predicted);if(snap.complete){snap.reconstructed=false;ops.push(db.prepare("INSERT OR IGNORE INTO fp_archive_snapshots(day,payload,created) VALUES (?,?,?)").bind(b.day,JSON.stringify(snap),now));}}}
 await db.batch(ops);
 }else if(req.method!=="GET")return json({error:"Metodo non consentito"},405);
 const rows=await db.prepare(u.level===3?"SELECT * FROM fp_results ORDER BY day,match_no":"SELECT * FROM fp_results WHERE confirmed=1 AND day<=? AND day IN (SELECT day FROM fp_results WHERE confirmed=1 GROUP BY day HAVING COUNT(*)=4) ORDER BY day,match_no");const out=await (u.level===3?rows:rows.bind(u.throughDay)).all();const closed=await db.prepare("SELECT day FROM fp_results WHERE confirmed=1 GROUP BY day HAVING COUNT(*)=4 ORDER BY day").all();return json({rows:out.results,closedDays:closed.results.map(r=>r.day)});
