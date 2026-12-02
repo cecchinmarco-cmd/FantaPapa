@@ -2,6 +2,21 @@ import {auth} from "./auth.js";
 export default {async fetch(request,env){
  const path=new URL(request.url).pathname;
  if(path.startsWith("/api/auth/"))return auth(request,env,path);
+ // Return the browser-generated PDF with a real filename; no storage or database writes.
+ if(path==="/api/pdf-download" && request.method==="POST"){
+  if(request.headers.get("Origin")!==new URL(request.url).origin)return new Response("Origine non valida",{status:403});
+  try{
+   const max=8*1024*1024;
+   if(Number(request.headers.get("Content-Length"))>max)return new Response("File troppo grande",{status:413});
+   const raw=await request.text();if(raw.length>max)return new Response("File troppo grande",{status:413});
+   const fields=new URLSearchParams(raw),pdf=fields.get("pdf"),name=fields.get("filename")||"FantaPapa.pdf";
+   if(!pdf||!pdf.startsWith("%PDF-")||!pdf.trimEnd().endsWith("%%EOF")||pdf.length>max)return new Response("PDF non valido",{status:400});
+   const safe=name.replace(/[^a-zA-Z0-9 ._-]/g,"-").slice(0,180);
+   const filename=safe.toLowerCase().endsWith(".pdf")?safe:safe+".pdf";
+   return new Response(pdf,{headers:{"Content-Type":"application/pdf","Content-Disposition":'attachment; filename="'+filename+'"',"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
+  }catch{return new Response("Download non riuscito",{status:400});}
+ }
+
  if(path==="/api/collaudo" && request.method==="POST"){
  try{
  if(new URL(request.url).origin!==request.headers.get("Origin"))return new Response("Origine non valida",{status:403});
