@@ -9,11 +9,11 @@ export default {async fetch(request,env){
    const max=8*1024*1024;
    if(Number(request.headers.get("Content-Length"))>max)return new Response("File troppo grande",{status:413});
    const raw=await request.text();if(raw.length>max)return new Response("File troppo grande",{status:413});
-   const fields=new URLSearchParams(raw),pdf=fields.get("pdf"),name=fields.get("filename")||"FantaPapa.pdf";
+   const fields=new URLSearchParams(raw),pdf=atob(fields.get("pdf")||""),name=fields.get("filename")||"FantaPapa.pdf";
    if(!pdf||!pdf.startsWith("%PDF-")||!pdf.trimEnd().endsWith("%%EOF")||pdf.length>max)return new Response("PDF non valido",{status:400});
    const safe=name.replace(/[^a-zA-Z0-9 ._-]/g,"-").slice(0,180);
    const filename=safe.toLowerCase().endsWith(".pdf")?safe:safe+".pdf";
-   return new Response(pdf,{headers:{"Content-Type":"application/pdf","Content-Disposition":'attachment; filename="'+filename+'"',"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
+   return new Response(Uint8Array.from(pdf,c=>c.charCodeAt(0)),{headers:{"Content-Type":"application/pdf","Content-Disposition":'attachment; filename="'+filename+'"',"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
   }catch{return new Response("Download non riuscito",{status:400});}
  }
 
