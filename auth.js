@@ -653,6 +653,19 @@ if(req.method==="GET"&&["/api/auth/formation-progress","/api/auth/xi-progress","
  const u=await session(req,db);if(u){await db.batch([db.prepare("CREATE TABLE IF NOT EXISTS fp_roster_snapshot (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, updated INTEGER NOT NULL)"),db.prepare("CREATE TABLE IF NOT EXISTS fp_daily_stats (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, updated INTEGER NOT NULL)")]);await applyG13BolognaVenezia(db);}
 }
 if(path==="/api/auth/login-log"){const u=await permissions(db,await session(req,db));if(u?.level!==3||req.method!=="GET")return json({error:"Accesso riservato"},403);const username=new URL(req.url).searchParams.get("username");if(username){const rows=await db.prepare("SELECT level,created FROM fp_login_log WHERE username=? ORDER BY id DESC LIMIT 100").bind(username).all();return json({rows:rows.results})}const rows=await db.prepare("SELECT a.username,a.level,a.enabled,(SELECT COUNT(*) FROM fp_login_log l WHERE l.username=a.username) AS logins,(SELECT MAX(created) FROM fp_login_log l WHERE l.username=a.username) AS last_login,(SELECT updated FROM fp_activity t WHERE t.username=a.username) AS last_activity FROM ("+accountSQL+") a ORDER BY COALESCE(last_activity,last_login,0) DESC,a.username").all();return json({rows:rows.results})}
+if(path==="/api/auth/gazette-edition"){
+ const u=await permissions(db,await session(req,db));if(!u||!(u.level===3||(u.views.includes("calendario")&&u.views.includes("classifica"))))return json({error:"Non autorizzato"},403);
+ const day=Number(new URL(req.url).searchParams.get("day"));if(!Number.isInteger(day)||day<1||day>21||(u.level!==3&&day>u.throughDay))return json({error:"Giornata non disponibile"},400);
+ const official=await db.prepare("SELECT COUNT(*) AS n FROM fp_results WHERE day=? AND confirmed=1").bind(day).first();if(official?.n!==4)return json({error:"Giornata non convalidata"},409);
+ await db.prepare("CREATE TABLE IF NOT EXISTS fp_gazette_editions(day INTEGER PRIMARY KEY,payload TEXT NOT NULL,updated INTEGER NOT NULL)").run();
+ if(req.method==="GET"){const row=await db.prepare("SELECT payload,updated FROM fp_gazette_editions WHERE day=?").bind(day).first();return json({edition:row?JSON.parse(row.payload):null,updated:row?.updated||null});}
+ if(req.method!=="POST"||u.level!==3||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Non autorizzato"},403);
+ const raw=await req.text();if(raw.length>1500000)return json({error:"Edizione troppo lunga"},400);const input=JSON.parse(raw);
+ if(!Array.isArray(input.articles)||!input.articles.length||input.articles.length>30||!input.articles.every(x=>x&&["tag","title","body"].every(k=>typeof x[k]==="string"&&x[k].length<=4500)&&(x.subtitle===undefined||typeof x.subtitle==="string"&&x.subtitle.length<=4500)))return json({error:"Edizione non valida"},400);
+ const photo=typeof input.photo==="string"&&/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(input.photo)?input.photo:null;
+ const edition={articles:input.articles.map(({tag,title,body,subtitle})=>({tag,title,body,subtitle:subtitle||""})),photo};
+ await db.prepare("INSERT INTO fp_gazette_editions VALUES (?,?,?) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload,updated=excluded.updated").bind(day,JSON.stringify(edition),Date.now()).run();return json({edition});
+}
 if(path==="/api/auth/gazette-ai"){
  const u=await permissions(db,await session(req,db));if(u?.level!==3)return json({error:"Accesso riservato all’amministratore"},403);
  if(req.method!=="POST"||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Richiesta non valida"},403);
