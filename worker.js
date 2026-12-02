@@ -1,5 +1,5 @@
-import {auth} from "./auth.js";
-export default {async fetch(request,env){
+import {auth,fpSyncAvailability} from "./auth.js";
+export default {async scheduled(event,env,ctx){ctx.waitUntil(fpSyncAvailability(env));},async fetch(request,env){
  const path=new URL(request.url).pathname;
  if(path.startsWith("/api/auth/"))return auth(request,env,path);
  // Return the browser-generated PDF with a real filename; no storage or database writes.
