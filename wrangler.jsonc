@@ -11,5 +11,8 @@
       "binding": "DB",
       "database_name": "fantapapa-db"
     }
-  ]
+  ],
+  "ai": {
+    "binding": "AI"
+  }
 }
