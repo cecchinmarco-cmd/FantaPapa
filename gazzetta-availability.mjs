@@ -31,11 +31,9 @@ export function matchGazzetta(records,players){
  const team=s=>({monz:"mon",monza:"mon",atalanta:"ata",bologna:"bol",cagliari:"cag",como:"com",fiorentina:"fio",frosinone:"fro",genoa:"gen",inter:"int",juventus:"juv",lazio:"laz",lecce:"lec",milan:"mil",napoli:"nap",parma:"par",roma:"rom",sassuolo:"sas",torino:"tor",udinese:"udi",venezia:"ven"})[norm(s)]||norm(s);
  const matched=[],unmatched=[],seen=new Set();for(const r of records){const words=s=>String(s||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/ø/g,"o").replace(/ł/g,"l").split(/[^a-z0-9]+/).filter(Boolean);
  const source=words(r.name).join(" ");
- const rosterRole={Portiere:"P",Difensore:"D",Centrocampista:"C",Attaccante:"A"}[r.role];
  const candidates=players.filter(p=>{
  if(team(p.team)!==team(r.code))return false;
  if(norm(p.name)===norm(r.name))return true;
- if(rosterRole&&p.role&&p.role!==rosterRole)return false;
  const w=words(p.name),n=w.join(" ");
  return !!source&&(n===source||n.startsWith(source+" ")||n.endsWith(" "+source));
  });const ids=[...new Set(candidates.map(p=>p.id))];if(ids.length!==1||seen.has(ids[0])){unmatched.push({...r,reason:ids.length?"Corrispondenza ambigua o duplicata":"Non presente nelle rose o nome differente"});continue;}seen.add(ids[0]);matched.push({...r,id:ids[0],owner:candidates.map(p=>p.owner).join(", ")});}return {matched,unmatched};
