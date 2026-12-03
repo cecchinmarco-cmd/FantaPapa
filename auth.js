@@ -743,7 +743,37 @@ async function gazetteEvidence(db,day){
  }
  return {day,officialResults:official,standings:table,hall,teams,nextMatches:fpSimFantaFixtures[day]||[],notes:["Fantavoti degli archivi ufficiali; non attribuire cause non dimostrate.","Rimpianti: ipotesi di cambio singolo nello stesso ruolo, mantenendo gli altri giocatori; potenziale retrospettivo non prova di errore del fantallenatore.","Dati di stagione dei giocatori da importazioni; non usare come fantavoti ufficiali della singola giornata."]};
 }
-export async function auth(req,env,path){
+const fpGazetteCronToken=Symbol("gazette-internal-cron");
+async function fpGazetteScheduleSchema(db){await db.batch([
+ db.prepare("CREATE TABLE IF NOT EXISTS fp_gazette_jobs(day INTEGER NOT NULL,phase TEXT NOT NULL,status TEXT NOT NULL,attempts INTEGER NOT NULL,updated INTEGER NOT NULL,error TEXT,PRIMARY KEY(day,phase))"),
+ db.prepare("CREATE TABLE IF NOT EXISTS fp_gazette_schedule(id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER NOT NULL)"),
+ db.prepare("INSERT OR IGNORE INTO fp_gazette_schedule VALUES (1,1)"),
+ db.prepare("CREATE TABLE IF NOT EXISTS fp_gazette_pre(day INTEGER PRIMARY KEY,draft TEXT,published TEXT,updated INTEGER NOT NULL)"),
+ db.prepare("CREATE TABLE IF NOT EXISTS fp_gazette_drafts(day INTEGER PRIMARY KEY,payload TEXT NOT NULL,updated INTEGER NOT NULL)"),
+ db.prepare("CREATE TABLE IF NOT EXISTS fp_gazette_editions(day INTEGER PRIMARY KEY,payload TEXT NOT NULL,updated INTEGER NOT NULL)"),
+ db.prepare("CREATE TABLE IF NOT EXISTS fp_deadlines(day INTEGER PRIMARY KEY,kickoff INTEGER NOT NULL)")
+ ]);}
+export async function fpGazetteScheduled(env){
+ const db=env.DB;await fpGazetteScheduleSchema(db);
+ if(!(await db.prepare("SELECT enabled FROM fp_gazette_schedule WHERE id=1").first())?.enabled||!env.AI)return;
+ const now=Date.now(),next=await db.prepare("SELECT day,kickoff FROM fp_deadlines WHERE day BETWEEN 1 AND 21 AND kickoff>? ORDER BY kickoff LIMIT 1").bind(now).first();
+ const last=await db.prepare("SELECT day FROM fp_results WHERE confirmed=1 AND day BETWEEN 1 AND 21 GROUP BY day HAVING COUNT(*)=4 ORDER BY day DESC LIMIT 1").first();
+ const candidates=[];if(next&&next.kickoff-now<=4*3600000)candidates.push({day:next.day,phase:"pre"});if(last)candidates.push({day:last.day,phase:"post"});
+ for(const {day,phase} of candidates){
+ const exists=phase==="pre"?await db.prepare("SELECT day FROM fp_gazette_pre WHERE day=? AND (draft IS NOT NULL OR published IS NOT NULL)").bind(day).first():await db.prepare("SELECT day FROM fp_gazette_drafts WHERE day=? UNION SELECT day FROM fp_gazette_editions WHERE day=?").bind(day,day).first();
+ if(exists)continue;
+ const claim=await db.prepare("INSERT INTO fp_gazette_jobs(day,phase,status,attempts,updated,error) VALUES (?,?,'running',1,?,NULL) ON CONFLICT(day,phase) DO UPDATE SET status='running',attempts=fp_gazette_jobs.attempts+1,updated=excluded.updated,error=NULL WHERE fp_gazette_jobs.status<>'done' AND fp_gazette_jobs.attempts<3 AND fp_gazette_jobs.updated<?").bind(day,phase,now,now-30*60000).run();
+ if(!claim.meta?.changes)continue;
+ try{
+ const path=phase==="pre"?"/api/auth/gazette-vigilia":"/api/auth/gazette-ai",origin="https://gazette-internal.invalid";
+ const request=new Request(origin+path+(phase==="pre"?"?day="+day:""),{method:"POST",headers:{"Content-Type":"application/json","Origin":origin},body:JSON.stringify(phase==="pre"?{action:"generate"}:{day,articles:[{tag:"REDAZIONE",title:"Dati ufficiali",body:"Generazione programmata dai dati convalidati."}],regenerate:false})});
+ const response=await auth(request,env,path,fpGazetteCronToken),v=await response.json();if(!response.ok||!v.draft?.articles?.length)throw Error(v.error||"Bozza non valida");
+ await db.prepare("UPDATE fp_gazette_jobs SET status='done',updated=?,error=NULL WHERE day=? AND phase=?").bind(Date.now(),day,phase).run();
+ }catch(e){await db.prepare("UPDATE fp_gazette_jobs SET status='error',updated=?,error=? WHERE day=? AND phase=?").bind(Date.now(),String(e.message||e).slice(0,300),day,phase).run();}
+ break; // At most one AI generation per cron invocation.
+ }
+}
+export async function auth(req,env,path,internalToken){
 const db=env.DB;try{await schema(db);await permissionSchema(db);await simpleSchema(db);
 if(req.method==="GET"&&["/api/auth/formation-progress","/api/auth/xi-progress","/api/auth/rosters","/api/auth/statistics","/api/auth/me"].includes(path)){
  const u=await session(req,db);if(u){await db.batch([db.prepare("CREATE TABLE IF NOT EXISTS fp_roster_snapshot (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, updated INTEGER NOT NULL)"),db.prepare("CREATE TABLE IF NOT EXISTS fp_daily_stats (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, updated INTEGER NOT NULL)")]);await applyG13BolognaVenezia(db);}
@@ -787,8 +817,15 @@ if(path==="/api/auth/gazette-edition"){
  const savedDraft=await db.prepare("SELECT payload FROM fp_gazette_drafts WHERE day=?").bind(day).first();let playerStories=null;try{playerStories=JSON.parse(savedDraft?.payload||"null")?.playerStories||null}catch{}const edition={articles:input.articles.map(({tag,title,body,subtitle})=>({tag,title,body,subtitle:subtitle||""})),photo,playerStories,modules:Object.fromEntries(["chronicle","coach","players","regrets"].map(k=>[k,input.modules?.[k]!==false]))};
  await db.prepare("INSERT INTO fp_gazette_editions VALUES (?,?,?) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload,updated=excluded.updated").bind(day,JSON.stringify(edition),Date.now()).run();return json({edition});
 }
+if(path==="/api/auth/gazette-schedule"){
+ const u=await permissions(db,await session(req,db));if(u?.level!==3)return json({error:"Accesso riservato"},403);
+ await fpGazetteScheduleSchema(db);
+ if(req.method==="POST"){if(req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Origine non valida"},403);const b=await req.json();if(typeof b.enabled!=="boolean")return json({error:"Valore non valido"},400);await db.prepare("UPDATE fp_gazette_schedule SET enabled=? WHERE id=1").bind(b.enabled?1:0).run();}
+ else if(req.method!=="GET")return json({error:"Metodo non valido"},405);
+ const config=await db.prepare("SELECT enabled FROM fp_gazette_schedule WHERE id=1").first(),jobs=await db.prepare("SELECT day,phase,status,attempts,updated,error FROM fp_gazette_jobs ORDER BY updated DESC LIMIT 30").all();return json({enabled:!!config.enabled,jobs:jobs.results});
+}
 if(path==="/api/auth/gazette-vigilia"){
- const u=await permissions(db,await session(req,db));if(!u||!(u.level===3||(u.views.includes("calendario")&&u.views.includes("classifica"))))return json({error:"Non autorizzato"},403);
+ const u=internalToken===fpGazetteCronToken?{level:3}:await permissions(db,await session(req,db));if(!u||!(u.level===3||(u.views.includes("calendario")&&u.views.includes("classifica"))))return json({error:"Non autorizzato"},403);
  await db.prepare("CREATE TABLE IF NOT EXISTS fp_gazette_pre(day INTEGER PRIMARY KEY,draft TEXT,published TEXT,updated INTEGER NOT NULL)").run();
  await db.prepare("CREATE TABLE IF NOT EXISTS fp_deadlines(day INTEGER PRIMARY KEY,kickoff INTEGER NOT NULL)").run();
  const day=Number(new URL(req.url).searchParams.get("day"));if(!Number.isInteger(day)||day<1||day>21)return json({error:"Giornata non valida"},400);
@@ -824,7 +861,7 @@ if(path==="/api/auth/gazette-vigilia"){
  const draft={day,phase:"pre",kickoff:deadline.kickoff,articles:val.articles.map(x=>Object.fromEntries(["tag","title","subtitle","body"].map(k=>[k,x[k].replace(/Tommaso/gi,"Tomaso")])))};await db.prepare("INSERT INTO fp_gazette_pre(day,draft,updated) VALUES (?,?,?) ON CONFLICT(day) DO UPDATE SET draft=excluded.draft,updated=excluded.updated").bind(day,JSON.stringify(draft),Date.now()).run();return json({draft});}catch(e){return json({error:"Generazione vigilia non riuscita: "+String(e.message||e).slice(0,180)},502);}
 }
 if(path==="/api/auth/gazette-ai"){
- const u=await permissions(db,await session(req,db));if(u?.level!==3)return json({error:"Accesso riservato all’amministratore"},403);
+ const u=internalToken===fpGazetteCronToken?{level:3}:await permissions(db,await session(req,db));if(u?.level!==3)return json({error:"Accesso riservato all’amministratore"},403);
  if(req.method!=="POST"||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Richiesta non valida"},403);
  if(!env.AI)return json({error:"Workers AI non ancora collegato"},503);
  const raw=await req.text();if(raw.length>120000)return json({error:"Edizione troppo lunga"},400);
