@@ -816,6 +816,8 @@ async function fpGazetteAutoPublish(db,plan,now){
  else if(phase==="pre"){
  const deadline=await db.prepare("SELECT kickoff FROM fp_deadlines WHERE day=?").bind(day).first();
  if(!deadline||deadline.kickoff<=now||d.day!==day||d.kickoff!==deadline.kickoff|| (w.extraordinary?.previousDay||0)!==(d.extraordinary?.previousDay||0))error="Calendario modificato o scadenza superata";
+ if(!error){const latest=await db.prepare("SELECT MAX(updated) AS at FROM fp_results WHERE day<? AND confirmed=1").bind(day).first();if(Number(latest?.at)>row.updated)error="Risultati precedenti modificati dopo la bozza";}
+ if(!error&&d.extraordinary){const previous=await db.prepare("SELECT COUNT(*) AS n,MAX(updated) AS at FROM fp_results WHERE day=? AND confirmed=1").bind(d.extraordinary.previousDay).first();if(previous?.n!==4||Number(previous.at)>row.updated)error="Risultati dello straordinario non più validi";}
  }else{
  const result=await db.prepare("SELECT COUNT(*) AS n,MAX(updated) AS at FROM fp_results WHERE day=? AND confirmed=1").bind(day).first();
  if(result?.n!==4||Number(result.at)>row.updated)error="Risultati non convalidati o modificati";
