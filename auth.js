@@ -887,6 +887,27 @@ if(path==="/api/auth/press"){
  await db.prepare("INSERT INTO fp_press(season,day,phase,username,profile,body,status,created,updated) VALUES (?,?,?,?,?,?,'pending',?,?) ON CONFLICT(season,day,phase,username) DO UPDATE SET body=excluded.body,status='pending',updated=excluded.updated WHERE fp_press.status<>'approved'").bind(season,b.day,b.phase,u.username,u.team?"fantallenatore":"spettatore",b.body.trim(),now,now).run();
  return json({ok:true});
 }
+// V244: read-only catalogue of published issues; never return working drafts.
+if(path==="/api/auth/gazette-archive"){
+ const u=await permissions(db,await session(req,db));if(!u||!(u.level===3||(u.views.includes("calendario")&&u.views.includes("classifica"))))return json({error:"Non autorizzato"},403);
+ if(req.method!=="GET")return json({error:"Metodo non consentito"},405);
+ await fpGazetteScheduleSchema(db);
+ const limit=u.level===3?21:Math.min(21,Number(u.throughDay)||0),url=new URL(req.url),day=Number(url.searchParams.get("day")),phase=url.searchParams.get("phase");
+ if(url.searchParams.has("day")){
+ if(!Number.isInteger(day)||day<1||day>21||!["pre","post"].includes(phase)||(phase==="post"&&day>limit)||(phase==="pre"&&day>limit+1))return json({error:"Edizione non disponibile"},404);
+ const row=phase==="pre"?await db.prepare("SELECT published AS payload,updated FROM fp_gazette_pre WHERE day=? AND published IS NOT NULL").bind(day).first():await db.prepare("SELECT payload,updated FROM fp_gazette_editions WHERE day=?").bind(day).first();
+ if(!row)return json({error:"Edizione non pubblicata"},404);
+ return json({edition:JSON.parse(row.payload),day,phase,updated:row.updated});
+ }
+ const [pre,post,confirmed,deadlines]=await Promise.all([
+ db.prepare("SELECT day,updated,json_extract(published,'$.publishedAt') AS publishedAt,json_extract(published,'$.extraordinary.previousDay') AS previousDay,json_extract(published,'$.articles[0].title') AS title FROM fp_gazette_pre WHERE published IS NOT NULL AND day<=?").bind(limit+1).all(),
+ db.prepare("SELECT day,updated,json_extract(payload,'$.publishedAt') AS publishedAt,json_extract(payload,'$.articles[0].title') AS title FROM fp_gazette_editions WHERE day<=?").bind(limit).all(),
+ db.prepare("SELECT day FROM fp_results WHERE confirmed=1 AND day<=? GROUP BY day HAVING COUNT(*)=4 ORDER BY day DESC LIMIT 1").bind(limit).first(),
+ db.prepare("SELECT day,kickoff FROM fp_deadlines WHERE day BETWEEN 1 AND 21 ORDER BY day").all()]);
+ const issues=[...pre.results.map(x=>({...x,phase:"pre",type:x.previousDay?"extraordinary":"pre"})),...post.results.map(x=>({...x,phase:"post",type:"post"}))].map(x=>({...x,publishedAt:Number(x.publishedAt)||x.updated})).sort((a,b)=>b.publishedAt-a.publishedAt);
+ const windows=await fpEditorialPlan(db),last=confirmed?.day||0,nextDay=Math.min(21,last+1);
+ return json({season:"2026/27",issues,last,nextDay,windows,deadlines:deadlines.results,serverNow:Date.now()});
+}
 if(path==="/api/auth/gazette-edition"){
  const u=await permissions(db,await session(req,db));if(!u||!(u.level===3||(u.views.includes("calendario")&&u.views.includes("classifica"))))return json({error:"Non autorizzato"},403);
  const day=Number(new URL(req.url).searchParams.get("day"));if(!Number.isInteger(day)||day<1||day>21||(u.level!==3&&day>u.throughDay))return json({error:"Giornata non disponibile"},400);
