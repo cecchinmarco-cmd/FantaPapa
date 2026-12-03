@@ -211,7 +211,7 @@ async function fpGazzettaApi(req,db){
  const covered=new Set(p.records.map(x=>normTeam(x.code)));
  const missingCodes={Lazio:"LAZ",Roma:"ROM",Inter:"INT",Milan:"MIL",Como:"COM",Frosinone:"FRO",Juventus:"JUV",Napoli:"NAP",Bologna:"BOL",Atalanta:"ATA",Genoa:"GEN",Cagliari:"CAG",Torino:"TOR",Monza:"MON",Lecce:"LEC",Fiorentina:"FIO",Udinese:"UDI",Sassuolo:"SAS",Parma:"PAR",Venezia:"VEN"};
  for(const n of p.missing)if(b.missingPolicy[n]==="clear")covered.add(missingCodes[n]);
- const uncertainTeams=new Set(unmatched.map(x=>normTeam(x.code)));
+ const uncertainTeams=new Set(unmatched.filter(x=>x.reason==="Corrispondenza ambigua o duplicata").map(x=>normTeam(x.code)));
  const matchedIds=new Set(matched.map(x=>x.id));
  // Conserva precedenti segnalazioni per squadre assenti o con abbinamenti incerti.
  const remove=old.results.filter(x=>{const player=players.find(y=>y.id===x.player_id);return player&&covered.has(normTeam(player.team))&&!uncertainTeams.has(normTeam(player.team))&&!matchedIds.has(x.player_id);});
