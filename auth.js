@@ -204,10 +204,13 @@ async function fpGazzettaApi(req,db){
  if(b.action==="preview")return json(preview);
  if(b.confirm!==true||!matched.length||p.teams<18)return json({error:"Importazione non confermata o elenco insufficiente"},400);
  if(previous&&b.sourceDate+" "+p.clock.padStart(5,"0")<previous.source_date+" "+previous.source_time.padStart(5,"0"))return json({error:"La fonte è precedente all’ultima importazione"},409);
+ if(!b.missingPolicy||typeof b.missingPolicy!=="object"||p.missing.some(n=>!["clear","keep"].includes(b.missingPolicy[n])))return json({error:"Confermare il trattamento delle squadre senza segnalazioni"},400);
  const old=await db.prepare("SELECT player_id FROM fp_gazzetta_availability WHERE day=?").bind(p.day).all();
  const players=JSON.parse(roster.payload).players;
  const normTeam=x=>String(x||"").toUpperCase().replace(/^MONZ$/,"MON");
  const covered=new Set(p.records.map(x=>normTeam(x.code)));
+ const missingCodes={Lazio:"LAZ",Roma:"ROM",Inter:"INT",Milan:"MIL",Como:"COM",Frosinone:"FRO",Juventus:"JUV",Napoli:"NAP",Bologna:"BOL",Atalanta:"ATA",Genoa:"GEN",Cagliari:"CAG",Torino:"TOR",Monza:"MON",Lecce:"LEC",Fiorentina:"FIO",Udinese:"UDI",Sassuolo:"SAS",Parma:"PAR",Venezia:"VEN"};
+ for(const n of p.missing)if(b.missingPolicy[n]==="clear")covered.add(missingCodes[n]);
  const uncertainTeams=new Set(unmatched.map(x=>normTeam(x.code)));
  const matchedIds=new Set(matched.map(x=>x.id));
  // Conserva precedenti segnalazioni per squadre assenti o con abbinamenti incerti.
