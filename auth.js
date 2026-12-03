@@ -767,7 +767,7 @@ if(path==="/api/auth/press"){
  }
  if(!Number.isInteger(b?.day)||b.day<1||b.day>21||!["pre","post"].includes(b.phase))return json({error:"Giornata o fase non valida"},400);
  if(b.action==="withdraw"){await db.prepare("DELETE FROM fp_press WHERE season=? AND day=? AND phase=? AND username=? AND status<>'approved'").bind(season,b.day,b.phase,u.username).run();return json({ok:true});}
- if(b.action!=="submit"||typeof b.body!=="string"||!b.body.trim()||b.body.trim().length>600)return json({error:"Scrivi da 1 a 600 caratteri"},400);
+ if(b.action!=="submit"||typeof b.body!=="string"||!b.body.trim()||b.body.trim().length>100)return json({error:"Scrivi da 1 a 100 caratteri"},400);
  const existing=await db.prepare("SELECT status FROM fp_press WHERE season=? AND day=? AND phase=? AND username=?").bind(season,b.day,b.phase,u.username).first();
  if(existing?.status==="approved")return json({error:"Dichiarazione già approvata: contatta la redazione"},409);
  const now=Date.now();
