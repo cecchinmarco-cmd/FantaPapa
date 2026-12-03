@@ -749,6 +749,31 @@ if(req.method==="GET"&&["/api/auth/formation-progress","/api/auth/xi-progress","
  const u=await session(req,db);if(u){await db.batch([db.prepare("CREATE TABLE IF NOT EXISTS fp_roster_snapshot (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, updated INTEGER NOT NULL)"),db.prepare("CREATE TABLE IF NOT EXISTS fp_daily_stats (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, updated INTEGER NOT NULL)")]);await applyG13BolognaVenezia(db);}
 }
 if(path==="/api/auth/login-log"){const u=await permissions(db,await session(req,db));if(u?.level!==3||req.method!=="GET")return json({error:"Accesso riservato"},403);const username=new URL(req.url).searchParams.get("username");if(username){const rows=await db.prepare("SELECT level,created FROM fp_login_log WHERE username=? ORDER BY id DESC LIMIT 100").bind(username).all();return json({rows:rows.results})}const rows=await db.prepare("SELECT a.username,a.level,a.enabled,(SELECT COUNT(*) FROM fp_login_log l WHERE l.username=a.username) AS logins,(SELECT MAX(created) FROM fp_login_log l WHERE l.username=a.username) AS last_login,(SELECT updated FROM fp_activity t WHERE t.username=a.username) AS last_activity FROM ("+accountSQL+") a ORDER BY COALESCE(last_activity,last_login,0) DESC,a.username").all();return json({rows:rows.results})}
+if(path==="/api/auth/press"){
+ const u=await permissions(db,await session(req,db));if(!u)return json({error:"Accesso richiesto"},401);
+ const admin=u.level===3,season="2026/27";
+ await db.prepare("CREATE TABLE IF NOT EXISTS fp_press (id INTEGER PRIMARY KEY AUTOINCREMENT, season TEXT NOT NULL, day INTEGER NOT NULL, phase TEXT NOT NULL, username TEXT NOT NULL, profile TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', created INTEGER NOT NULL, updated INTEGER NOT NULL, UNIQUE(season,day,phase,username))").run();
+ if(req.method==="GET"){
+ const q=await db.prepare("SELECT id,day,phase,username,profile,body,status,created,updated FROM fp_press WHERE season=? AND (?=1 OR username=?) ORDER BY day DESC,updated DESC LIMIT 500").bind(season,admin?1:0,u.username).all();
+ return json({rows:q.results,admin,profile:u.team?"fantallenatore":"spettatore",season});
+ }
+ if(req.method!=="POST")return json({error:"Metodo non consentito"},405);
+ if(req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Origine non valida"},403);
+ let b;try{b=await req.json()}catch{return json({error:"Dati non validi"},400)}
+ if(b?.action==="moderate"){
+ if(!admin)return json({error:"Accesso riservato"},403);
+ if(!Number.isInteger(b.id)||!["approved","rejected","pending"].includes(b.status))return json({error:"Dati non validi"},400);
+ await db.prepare("UPDATE fp_press SET status=?,updated=? WHERE season=? AND id=?").bind(b.status,Date.now(),season,b.id).run();return json({ok:true});
+ }
+ if(!Number.isInteger(b?.day)||b.day<1||b.day>21||!["pre","post"].includes(b.phase))return json({error:"Giornata o fase non valida"},400);
+ if(b.action==="withdraw"){await db.prepare("DELETE FROM fp_press WHERE season=? AND day=? AND phase=? AND username=? AND status<>'approved'").bind(season,b.day,b.phase,u.username).run();return json({ok:true});}
+ if(b.action!=="submit"||typeof b.body!=="string"||!b.body.trim()||b.body.trim().length>600)return json({error:"Scrivi da 1 a 600 caratteri"},400);
+ const existing=await db.prepare("SELECT status FROM fp_press WHERE season=? AND day=? AND phase=? AND username=?").bind(season,b.day,b.phase,u.username).first();
+ if(existing?.status==="approved")return json({error:"Dichiarazione già approvata: contatta la redazione"},409);
+ const now=Date.now();
+ await db.prepare("INSERT INTO fp_press(season,day,phase,username,profile,body,status,created,updated) VALUES (?,?,?,?,?,?,'pending',?,?) ON CONFLICT(season,day,phase,username) DO UPDATE SET body=excluded.body,status='pending',updated=excluded.updated WHERE fp_press.status<>'approved'").bind(season,b.day,b.phase,u.username,u.team?"fantallenatore":"spettatore",b.body.trim(),now,now).run();
+ return json({ok:true});
+}
 if(path==="/api/auth/gazette-edition"){
  const u=await permissions(db,await session(req,db));if(!u||!(u.level===3||(u.views.includes("calendario")&&u.views.includes("classifica"))))return json({error:"Non autorizzato"},403);
  const day=Number(new URL(req.url).searchParams.get("day"));if(!Number.isInteger(day)||day<1||day>21||(u.level!==3&&day>u.throughDay))return json({error:"Giornata non disponibile"},400);
