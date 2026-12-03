@@ -797,6 +797,13 @@ async function fpGazetteScheduleSchema(db){await db.batch([
  ]);}
 // V243: automatic publication is opt-in; it never replaces a published edition.
 // V245: publication-time structured evidence, independent of later imports.
+async function fpGazetteLayoutStatements(db,day,phase,at,layout){
+ if(layout===undefined||layout===null)return [];
+ if(typeof layout!=="string"||!layout.length||new TextEncoder().encode(layout).length>3500000)throw Error("Impaginazione troppo pesante");
+ await db.prepare("CREATE TABLE IF NOT EXISTS fp_gazette_layout(day INTEGER,phase TEXT,published_at INTEGER,part INTEGER,html TEXT,PRIMARY KEY(day,phase,published_at,part))").run();
+ const out=[];for(let i=0;i<layout.length;i+=200000)out.push(db.prepare("INSERT INTO fp_gazette_layout VALUES (?,?,?,?,?)").bind(day,phase,at,i/200000,layout.slice(i,i+200000)));
+ return out;
+}
 async function fpGazetteFrozenEvidence(db,day){
  if(day<1)return null;
  const e=await gazetteEvidence(db,day);
@@ -904,7 +911,9 @@ if(path==="/api/auth/gazette-archive"){
  if(!Number.isInteger(day)||day<1||day>21||!["pre","post"].includes(phase)||(phase==="post"&&day>limit)||(phase==="pre"&&day>limit+1))return json({error:"Edizione non disponibile"},404);
  const row=phase==="pre"?await db.prepare("SELECT published AS payload,updated FROM fp_gazette_pre WHERE day=? AND published IS NOT NULL").bind(day).first():await db.prepare("SELECT payload,updated FROM fp_gazette_editions WHERE day=?").bind(day).first();
  if(!row)return json({error:"Edizione non pubblicata"},404);
- return json({edition:JSON.parse(row.payload),day,phase,updated:row.updated});
+ const edition=JSON.parse(row.payload);let layout=null;
+ if(edition.layoutVersion===1){const chunks=await db.prepare("SELECT html FROM fp_gazette_layout WHERE day=? AND phase=? AND published_at=? ORDER BY part").bind(day,phase,edition.publishedAt).all();layout=chunks.results.map(x=>x.html).join("")||null;}
+ return json({edition,layout,day,phase,updated:row.updated});
  }
  const [pre,post,confirmed,deadlines]=await Promise.all([
  db.prepare("SELECT day,updated,json_extract(published,'$.publishedAt') AS publishedAt,json_extract(published,'$.extraordinary.previousDay') AS previousDay,json_extract(published,'$.articles[0].title') AS title FROM fp_gazette_pre WHERE published IS NOT NULL AND day<=?").bind(limit+1).all(),
@@ -922,11 +931,11 @@ if(path==="/api/auth/gazette-edition"){
  await db.prepare("CREATE TABLE IF NOT EXISTS fp_gazette_editions(day INTEGER PRIMARY KEY,payload TEXT NOT NULL,updated INTEGER NOT NULL)").run();
  if(req.method==="GET"){const row=await db.prepare("SELECT payload,updated FROM fp_gazette_editions WHERE day=?").bind(day).first();return json({edition:row?JSON.parse(row.payload):null,updated:row?.updated||null});}
  if(req.method!=="POST"||u.level!==3||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Non autorizzato"},403);
- const raw=await req.text();if(raw.length>1500000)return json({error:"Edizione troppo lunga"},400);const input=JSON.parse(raw);
+ const raw=await req.text();if(raw.length>5000000)return json({error:"Edizione troppo lunga"},400);const input=JSON.parse(raw);
  if(!Array.isArray(input.articles)||!input.articles.length||input.articles.length>30||!input.articles.every(x=>x&&["tag","title","body"].every(k=>typeof x[k]==="string"&&x[k].length<=4500)&&(x.subtitle===undefined||typeof x.subtitle==="string"&&x.subtitle.length<=4500)))return json({error:"Edizione non valida"},400);
  const photo=typeof input.photo==="string"&&/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(input.photo)?input.photo:null;
  const savedDraft=await db.prepare("SELECT payload FROM fp_gazette_drafts WHERE day=?").bind(day).first();let playerStories=null;try{playerStories=JSON.parse(savedDraft?.payload||"null")?.playerStories||null}catch{}const edition={articles:input.articles.map(({tag,title,body,subtitle,image,imageCaption,imageCredit})=>({tag,title,body,subtitle:subtitle||"",image:typeof image==="string"&&image.length<=250000&&/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(image)?image:null,imageCaption:typeof imageCaption==="string"?imageCaption.slice(0,240):"",imageCredit:typeof imageCredit==="string"?imageCredit.slice(0,240):""})),photo,playerStories,modules:Object.fromEntries(["chronicle","coach","players","regrets"].map(k=>[k,input.modules?.[k]!==false]))};
- edition.archiveVersion=1;edition.publishedAt=Date.now();edition.frozen=await fpGazetteFrozenEvidence(db,day);await db.prepare("INSERT INTO fp_gazette_editions VALUES (?,?,?) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload,updated=excluded.updated").bind(day,JSON.stringify(edition),edition.publishedAt).run();return json({edition});
+ edition.archiveVersion=1;edition.publishedAt=Date.now();edition.frozen=await fpGazetteFrozenEvidence(db,day);const layout=await fpGazetteLayoutStatements(db,day,"post",edition.publishedAt,input.layout);if(layout.length)edition.layoutVersion=1;const payload=JSON.stringify(edition);if(new TextEncoder().encode(payload).length>1500000)return json({error:"Edizione troppo pesante"},413);await db.batch([...layout,db.prepare("INSERT INTO fp_gazette_editions VALUES (?,?,?) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload,updated=excluded.updated").bind(day,payload,edition.publishedAt)]);return json({edition});
 }
 if(path==="/api/auth/gazette-schedule"){
  const u=await permissions(db,await session(req,db));if(u?.level!==3)return json({error:"Accesso riservato"},403);
@@ -943,11 +952,11 @@ if(path==="/api/auth/gazette-vigilia"){
  const saved=await db.prepare("SELECT draft,published,updated FROM fp_gazette_pre WHERE day=?").bind(day).first();
  if(req.method==="GET")return json({edition:saved?.published?JSON.parse(saved.published):null,draft:u.level===3&&saved?.draft?JSON.parse(saved.draft):null,updated:saved?.updated||null});
  if(req.method!=="POST"||u.level!==3||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Non autorizzato"},403);
- const raw=await req.text();if(raw.length>1450000)return json({error:"Edizione troppo pesante"},413);let b;try{b=JSON.parse(raw)}catch{return json({error:"Richiesta non valida"},400)}
+ const raw=await req.text();if(raw.length>5000000)return json({error:"Edizione troppo pesante"},413);let b;try{b=JSON.parse(raw)}catch{return json({error:"Richiesta non valida"},400)}
  const valid=a=>Array.isArray(a)&&a.length>=1&&a.length<=10&&a.every(x=>x&&["tag","title","subtitle","body"].every(k=>typeof x[k]==="string"&&x[k].length<=4500)&&x.title.trim()&&x.body.trim());
  const deadline=await db.prepare("SELECT kickoff FROM fp_deadlines WHERE day=?").bind(day).first();
  if(!deadline||deadline.kickoff<=Date.now())return json({error:"La vigilia richiede una scadenza futura configurata nel calendario."},409);
- if(b.action==="publish"){if(!valid(b.articles))return json({error:"Articoli non validi"},400);if(b.articles.some(x=>x.image&&(typeof x.image!=="string"||x.image.length>250000||!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(x.image)||typeof x.imageCaption!=="string"||!x.imageCaption.trim()||typeof x.imageCredit!=="string"||!x.imageCredit.trim())))return json({error:"Fotografie non valide o prive di didascalia e credito"},400);let extraordinary=null;try{extraordinary=JSON.parse(saved?.draft||"null")?.extraordinary||null}catch{}const edition={day,phase:"pre",extraordinary,articles:b.articles.map(({tag,title,subtitle,body,image,imageCaption,imageCredit})=>({tag,title,subtitle,body,image:image||null,imageCaption:typeof imageCaption==="string"?imageCaption.slice(0,240):"",imageCredit:typeof imageCredit==="string"?imageCredit.slice(0,240):""})),kickoff:deadline.kickoff,publishedAt:Date.now()};edition.archiveVersion=1;edition.frozen=await fpGazetteFrozenEvidence(db,day-1);const payload=JSON.stringify(edition);await db.prepare("INSERT INTO fp_gazette_pre(day,draft,published,updated) VALUES (?,?,?,?) ON CONFLICT(day) DO UPDATE SET draft=excluded.draft,published=excluded.published,updated=excluded.updated").bind(day,payload,payload,Date.now()).run();return json({edition});}
+ if(b.action==="publish"){if(!valid(b.articles))return json({error:"Articoli non validi"},400);if(b.articles.some(x=>x.image&&(typeof x.image!=="string"||x.image.length>250000||!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(x.image)||typeof x.imageCaption!=="string"||!x.imageCaption.trim()||typeof x.imageCredit!=="string"||!x.imageCredit.trim())))return json({error:"Fotografie non valide o prive di didascalia e credito"},400);let extraordinary=null;try{extraordinary=JSON.parse(saved?.draft||"null")?.extraordinary||null}catch{}const edition={day,phase:"pre",extraordinary,articles:b.articles.map(({tag,title,subtitle,body,image,imageCaption,imageCredit})=>({tag,title,subtitle,body,image:image||null,imageCaption:typeof imageCaption==="string"?imageCaption.slice(0,240):"",imageCredit:typeof imageCredit==="string"?imageCredit.slice(0,240):""})),kickoff:deadline.kickoff,publishedAt:Date.now()};edition.archiveVersion=1;edition.frozen=await fpGazetteFrozenEvidence(db,day-1);const layout=await fpGazetteLayoutStatements(db,day,"pre",edition.publishedAt,b.layout);if(layout.length)edition.layoutVersion=1;const payload=JSON.stringify(edition);if(new TextEncoder().encode(payload).length>1500000)return json({error:"Edizione troppo pesante"},413);await db.batch([...layout,db.prepare("INSERT INTO fp_gazette_pre(day,draft,published,updated) VALUES (?,?,?,?) ON CONFLICT(day) DO UPDATE SET draft=excluded.draft,published=excluded.published,updated=excluded.updated").bind(day,payload,payload,edition.publishedAt)]);return json({edition});}
  if(b.action!=="generate")return json({error:"Azione non valida"},400);
  if(!env.AI)return json({error:"Workers AI non collegato"},503);
  // Only public results and roster history, never submitted formations.
