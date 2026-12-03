@@ -1,3 +1,4 @@
+import {parseGazzetta,matchGazzetta} from "./gazzetta-availability.mjs";
 const enc=new TextEncoder();
 const hex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,"0")).join("");
 const digest=async s=>hex(await crypto.subtle.digest("SHA-256",enc.encode(s)));
@@ -180,6 +181,44 @@ return {...data,through,source:"Fantapunti Gazzetta",players:data.players.map(p=
 })};
 }
 
+
+async function fpGazzettaSchema(db){await db.batch([
+ db.prepare("CREATE TABLE IF NOT EXISTS fp_gazzetta_import(day INTEGER PRIMARY KEY, source_time TEXT NOT NULL, source_date TEXT NOT NULL, updated INTEGER NOT NULL, matched INTEGER NOT NULL, total INTEGER NOT NULL)"),
+ db.prepare("CREATE TABLE IF NOT EXISTS fp_gazzetta_availability(day INTEGER NOT NULL, player_id INTEGER NOT NULL,status TEXT NOT NULL,note TEXT NOT NULL,updated INTEGER NOT NULL,PRIMARY KEY(day,player_id))")
+]);}
+async function fpGazzettaApi(req,db){
+ const u=await permissions(db,await session(req,db));
+ if(u?.level!==3||req.method!=="POST"||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Accesso riservato"},403);
+ const raw=await req.text();if(raw.length>120000)return json({error:"Testo troppo lungo"},413);
+ let b,p;try{b=JSON.parse(raw);if(typeof b.text!=="string"||!["preview","import"].includes(b.action))throw Error("Richiesta non valida");p=parseGazzetta(b.text);}catch(e){return json({error:e.message},400);}
+ const now=Date.now(),today=new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Rome",year:"numeric",month:"2-digit",day:"2-digit"}).format(now);
+ if(!Number.isInteger(p.day)||p.day<12||p.day>32)return json({error:"Giornata fuori campionato"},400);
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(b.sourceDate||"")||b.sourceDate>today||!Number.isFinite(Date.parse(b.sourceDate+"T00:00:00Z")))return json({error:"Indicare la data effettiva di aggiornamento della fonte"},400);
+ const d=await db.prepare("SELECT kickoff FROM fp_deadlines WHERE day=?").bind(p.day-11).first();
+ if(!d||d.kickoff<=now)return json({error:"Giornata chiusa o scadenza non disponibile"},409);
+ const roster=await db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first();if(!roster)return json({error:"Rose non disponibili"},409);
+ const {matched,unmatched}=matchGazzetta(p.records,JSON.parse(roster.payload).players);
+ await fpGazzettaSchema(db);
+ const previous=await db.prepare("SELECT * FROM fp_gazzetta_import WHERE day=?").bind(p.day).first();
+ const preview={day:p.day,clock:p.clock,sourceDate:b.sourceDate,total:p.records.length,teams:p.teams,missing:p.missing,matched,unmatched,previous};
+ if(b.action==="preview")return json(preview);
+ if(b.confirm!==true||!matched.length||p.teams<18)return json({error:"Importazione non confermata o elenco insufficiente"},400);
+ if(previous&&b.sourceDate+" "+p.clock.padStart(5,"0")<previous.source_date+" "+previous.source_time.padStart(5,"0"))return json({error:"La fonte è precedente all’ultima importazione"},409);
+ const old=await db.prepare("SELECT player_id FROM fp_gazzetta_availability WHERE day=?").bind(p.day).all();
+ const players=JSON.parse(roster.payload).players;
+ const normTeam=x=>String(x||"").toUpperCase().replace(/^MONZ$/,"MON");
+ const covered=new Set(p.records.map(x=>normTeam(x.code)));
+ const uncertainTeams=new Set(unmatched.map(x=>normTeam(x.code)));
+ const matchedIds=new Set(matched.map(x=>x.id));
+ // Conserva precedenti segnalazioni per squadre assenti o con abbinamenti incerti.
+ const remove=old.results.filter(x=>{const player=players.find(y=>y.id===x.player_id);return player&&covered.has(normTeam(player.team))&&!uncertainTeams.has(normTeam(player.team))&&!matchedIds.has(x.player_id);});
+ if(Date.now()>=d.kickoff)return json({error:"Consegna chiusa"},409);
+ await db.batch([...remove.map(x=>db.prepare("DELETE FROM fp_gazzetta_availability WHERE day=? AND player_id=?").bind(p.day,x.player_id)),
+ ...matched.map(x=>db.prepare("INSERT INTO fp_gazzetta_availability VALUES (?,?,?,?,?) ON CONFLICT(day,player_id) DO UPDATE SET status=excluded.status,note=excluded.note,updated=excluded.updated").bind(p.day,x.id,x.status,x.note,now)),
+ db.prepare("INSERT INTO fp_gazzetta_import VALUES (?,?,?,?,?,?) ON CONFLICT(day) DO UPDATE SET source_time=excluded.source_time,source_date=excluded.source_date,updated=excluded.updated,matched=excluded.matched,total=excluded.total").bind(p.day,p.clock,b.sourceDate,now,matched.length,p.records.length)]);
+ return json({...preview,ok:true,removed:remove.length,updated:now});
+}
+
 async function fpAvailabilitySchema(db){await db.prepare("CREATE TABLE IF NOT EXISTS fp_player_availability (day INTEGER NOT NULL, player_id INTEGER NOT NULL, status TEXT NOT NULL, note TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(day,player_id))").run()}
 
 async function fpAutoAvailabilitySchema(db){await db.batch([db.prepare("CREATE TABLE IF NOT EXISTS fp_auto_availability(day INTEGER NOT NULL, player_id INTEGER NOT NULL,status TEXT NOT NULL,note TEXT NOT NULL,updated INTEGER NOT NULL,PRIMARY KEY(day,player_id))"),db.prepare("CREATE TABLE IF NOT EXISTS fp_availability_sync(day INTEGER PRIMARY KEY,attempt INTEGER NOT NULL,success INTEGER,error TEXT,matched INTEGER NOT NULL DEFAULT 0)")])}
@@ -223,7 +262,7 @@ if(purpose!=="formazione"&&!full)return json({error:"Sezione non autorizzata"},4
 if(purpose==="formazione"&&!hasTeam(owner||u.username))return json({error:"Rosa non valida"},400);
 const row=await db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first();
 if(!row)return json({players:[],through:null,user:u.username,level:u.level});
-const requested=Number(url.searchParams.get("day")||13);const day=Number.isInteger(requested)&&requested>=12&&requested<=32?requested:13;const allowed=purpose==="formazione"?await fpFormationPermissions(db,u):{presence:u.level===3||u.views.includes("formazione-presenze"),fm:u.level===3||u.views.includes("formazione-fm"),fm5:u.level===3||u.views.includes("formazione-fm5")};const base=JSON.parse(row.payload);const data=purpose==="formazione"&&!Object.values(allowed).some(Boolean)?base:await enrichStats(db,base,day);const result=data.players.filter(p=>purpose==="formazione"?p.owner===(owner||u.username):!owner||p.owner===owner).map(p=>{if(u.level===3&&purpose!=="formazione")return p;const x={id:p.id,name:p.name,team:p.team,owner:p.owner,role:p.role,price:p.price};if(allowed.presence)x.history=p.daily?p.daily.map(q=>q?[q[0],Number.isFinite(q[1])&&Number.isFinite(q[2])?1:null]:null):p.history.map(v=>[v,null]);if(allowed.fm)x.fm=p.fm;if(allowed.fm5)x.fm5=p.fm5;if(purpose==="formazione"){const history=Array.isArray(p.daily)?p.daily:[];if(allowed.votes)x.voteHistory=history.map(q=>q?[q[0],Number.isFinite(q[1])?q[1]:null]:null);if(allowed.fantavotes)x.fantavoteHistory=history.map(q=>q?[q[0],Number.isFinite(q[2])?q[2]:null]:null);}if(purpose==="statistiche"){x.appearances=p.appearances;x.goals=p.goals;x.assists=p.assists;x.conceded=p.conceded}return x});let availabilitySync=null;if(purpose==="formazione"){await fpAvailabilitySchema(db);await fpAutoAvailabilitySchema(db);const [auto,manual,sync]=await Promise.all([db.prepare("SELECT player_id,status,note,updated FROM fp_auto_availability WHERE day=?").bind(day).all(),db.prepare("SELECT player_id,status,note,updated FROM fp_player_availability WHERE day=?").bind(day).all(),db.prepare("SELECT attempt,success,error,matched FROM fp_availability_sync WHERE day=?").bind(day).first()]);const map=new Map(auto.results.map(x=>[x.player_id,{...x,source:"API-Football"}]));for(const x of manual.results)map.set(x.player_id,{...x,source:"Amministratore"});for(const p of result)p.availability=map.get(p.id)||null;availabilitySync=sync||null;} return json({source:data.source,through:data.through,players:result,user:u.username,level:u.level,formationStats:allowed,availabilitySync});
+const requested=Number(url.searchParams.get("day")||13);const day=Number.isInteger(requested)&&requested>=12&&requested<=32?requested:13;const allowed=purpose==="formazione"?await fpFormationPermissions(db,u):{presence:u.level===3||u.views.includes("formazione-presenze"),fm:u.level===3||u.views.includes("formazione-fm"),fm5:u.level===3||u.views.includes("formazione-fm5")};const base=JSON.parse(row.payload);const data=purpose==="formazione"&&!Object.values(allowed).some(Boolean)?base:await enrichStats(db,base,day);const result=data.players.filter(p=>purpose==="formazione"?p.owner===(owner||u.username):!owner||p.owner===owner).map(p=>{if(u.level===3&&purpose!=="formazione")return p;const x={id:p.id,name:p.name,team:p.team,owner:p.owner,role:p.role,price:p.price};if(allowed.presence)x.history=p.daily?p.daily.map(q=>q?[q[0],Number.isFinite(q[1])&&Number.isFinite(q[2])?1:null]:null):p.history.map(v=>[v,null]);if(allowed.fm)x.fm=p.fm;if(allowed.fm5)x.fm5=p.fm5;if(purpose==="formazione"){const history=Array.isArray(p.daily)?p.daily:[];if(allowed.votes)x.voteHistory=history.map(q=>q?[q[0],Number.isFinite(q[1])?q[1]:null]:null);if(allowed.fantavotes)x.fantavoteHistory=history.map(q=>q?[q[0],Number.isFinite(q[2])?q[2]:null]:null);}if(purpose==="statistiche"){x.appearances=p.appearances;x.goals=p.goals;x.assists=p.assists;x.conceded=p.conceded}return x});let availabilitySync=null;if(purpose==="formazione"){await fpAvailabilitySchema(db);await fpAutoAvailabilitySchema(db);const [auto,manual,sync]=await Promise.all([db.prepare("SELECT player_id,status,note,updated FROM fp_auto_availability WHERE day=?").bind(day).all(),db.prepare("SELECT player_id,status,note,updated FROM fp_player_availability WHERE day=?").bind(day).all(),db.prepare("SELECT attempt,success,error,matched FROM fp_availability_sync WHERE day=?").bind(day).first()]);await fpGazzettaSchema(db);const imported=await db.prepare("SELECT * FROM fp_gazzetta_import WHERE day=?").bind(day).first();const gaz=await db.prepare("SELECT player_id,status,note,updated FROM fp_gazzetta_availability WHERE day=?").bind(day).all();const map=new Map(imported?gaz.results.map(x=>[x.player_id,{...x,source:"Fantacampionato Gazzetta"}]):auto.results.map(x=>[x.player_id,{...x,source:"API-Football"}]));for(const x of manual.results)map.set(x.player_id,{...x,source:"Amministratore"});for(const p of result)p.availability=map.get(p.id)||null;availabilitySync=imported?{success:imported.updated,attempt:imported.updated,matched:imported.matched,source:'Fantacampionato Gazzetta',sourceDate:imported.source_date,sourceTime:imported.source_time}:sync||null;} return json({source:data.source,through:data.through,players:result,user:u.username,level:u.level,formationStats:allowed,availabilitySync});
 }
 if(path!=="/api/auth/rosters/import"||req.method!=="POST"||u.level!==3||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Accesso riservato"},403);
 if(Number(req.headers.get("Content-Length")||0)>150000)return json({error:"File troppo grande"},413);
@@ -796,6 +835,7 @@ if(path==='/api/auth/simulation')return await fpSimApi(req,db);
 if(path==='/api/auth/validation-preview')return await fpValidationApi(req,db);
 if(path==='/api/auth/formation-progress')return await formationProgressApi(req,db);
 if(path.startsWith('/api/auth/formation'))return await formationApi(req,db,path);
+if(path==='/api/auth/gazzetta-availability')return await fpGazzettaApi(req,db);
 if(path==='/api/auth/player-availability')return await fpAvailabilityApi(req,db);
 if(path==='/api/auth/rosters'||path==='/api/auth/rosters/import'||path==='/api/auth/stats/import')return await rosterApi(req,db,path);
 if(['/api/auth/simple-permissions','/api/auth/permissions','/api/auth/visibility','/api/auth/individual-visibility','/api/auth/account','/api/auth/permission-mode','/api/auth/permission-reset','/api/auth/permission-group','/api/auth/collaborator','/api/auth/guest'].includes(path))return await manage(req,db,path);
