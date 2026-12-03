@@ -787,17 +787,58 @@ async function fpGazetteScheduleSchema(db){await db.batch([
  db.prepare("CREATE TABLE IF NOT EXISTS fp_gazette_jobs(day INTEGER NOT NULL,phase TEXT NOT NULL,status TEXT NOT NULL,attempts INTEGER NOT NULL,updated INTEGER NOT NULL,error TEXT,PRIMARY KEY(day,phase))"),
  db.prepare("CREATE TABLE IF NOT EXISTS fp_gazette_schedule(id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER NOT NULL)"),
  db.prepare("INSERT OR IGNORE INTO fp_gazette_schedule VALUES (1,1)"),
+ db.prepare("CREATE TABLE IF NOT EXISTS fp_gazette_autopublish(id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER NOT NULL,enabled_at INTEGER NOT NULL)"),
+ db.prepare("INSERT OR IGNORE INTO fp_gazette_autopublish VALUES (1,0,0)"),
+ db.prepare("CREATE TABLE IF NOT EXISTS fp_gazette_publication_log(day INTEGER NOT NULL,phase TEXT NOT NULL,status TEXT NOT NULL,updated INTEGER NOT NULL,error TEXT,PRIMARY KEY(day,phase))"),
  db.prepare("CREATE TABLE IF NOT EXISTS fp_gazette_pre(day INTEGER PRIMARY KEY,draft TEXT,published TEXT,updated INTEGER NOT NULL)"),
  db.prepare("CREATE TABLE IF NOT EXISTS fp_gazette_drafts(day INTEGER PRIMARY KEY,payload TEXT NOT NULL,updated INTEGER NOT NULL)"),
  db.prepare("CREATE TABLE IF NOT EXISTS fp_gazette_editions(day INTEGER PRIMARY KEY,payload TEXT NOT NULL,updated INTEGER NOT NULL)"),
  db.prepare("CREATE TABLE IF NOT EXISTS fp_deadlines(day INTEGER PRIMARY KEY,kickoff INTEGER NOT NULL)")
  ]);}
+// V243: automatic publication is opt-in; it never replaces a published edition.
+function fpAutoEditionValid(d,phase){return !!d&&!d.fallback&&Array.isArray(d.articles)&&d.articles.length>=1&&d.articles.length<=(phase==="pre"?10:12)&&d.articles.every(a=>a&&["tag","title","subtitle","body"].every(k=>typeof a[k]==="string"&&a[k].length<=4500)&&a.title.trim()&&a.body.trim()&&!a.image)&& (phase==="pre"||d.editorialVersion===13);}
+async function fpGazetteAutoPublish(db,plan,now){
+ const config=await db.prepare("SELECT enabled,enabled_at FROM fp_gazette_autopublish WHERE id=1").first();if(!config?.enabled)return;
+ for(const [key,windows] of Object.entries(plan)){
+ const day=Number(key);
+ for(const phase of ["pre","post"]){
+ const w=windows[phase];if(!w||w.mergedInto||w.release>now||w.release<config.enabled_at||now-w.release>24*3600000)continue;
+ const old=await db.prepare("SELECT status,updated FROM fp_gazette_publication_log WHERE day=? AND phase=?").bind(day,phase).first();if(old?.status==="published"||old?.status==="review"||old?.updated>now-30*60000)continue;
+ const row=phase==="pre"?await db.prepare("SELECT draft,published,updated FROM fp_gazette_pre WHERE day=?").bind(day).first():await db.prepare("SELECT payload AS draft,updated FROM fp_gazette_drafts WHERE day=?").bind(day).first();
+ if(!row?.draft||row.published)continue;
+ if(phase==="post"&&await db.prepare("SELECT day FROM fp_gazette_editions WHERE day=?").bind(day).first())continue;
+ let d;try{d=JSON.parse(row.draft)}catch{}
+ const job=await db.prepare("SELECT status,updated FROM fp_gazette_jobs WHERE day=? AND phase=?").bind(day,phase).first();
+ let error=null;
+ // Only scheduler-generated drafts, not an administrator's working copy.
+ if(job?.status!=="done"||row.updated>job.updated||row.updated<config.enabled_at||row.updated<w.closes)error="Bozza manuale o non aggiornata: verifica della redazione necessaria";
+ else if(!fpAutoEditionValid(d,phase))error="Bozza non valida o fallback: verifica necessaria";
+ else if(phase==="pre"){
+ const deadline=await db.prepare("SELECT kickoff FROM fp_deadlines WHERE day=?").bind(day).first();
+ if(!deadline||deadline.kickoff<=now||d.day!==day||d.kickoff!==deadline.kickoff|| (w.extraordinary?.previousDay||0)!==(d.extraordinary?.previousDay||0))error="Calendario modificato o scadenza superata";
+ }else{
+ const result=await db.prepare("SELECT COUNT(*) AS n,MAX(updated) AS at FROM fp_results WHERE day=? AND confirmed=1").bind(day).first();
+ if(result?.n!==4||Number(result.at)>row.updated)error="Risultati non convalidati o modificati";
+ }
+ if(error){await db.prepare("INSERT INTO fp_gazette_publication_log VALUES (?,?, 'review',?,?) ON CONFLICT(day,phase) DO UPDATE SET status='review',updated=excluded.updated,error=excluded.error WHERE status<>'published'").bind(day,phase,now,error).run();continue;}
+ try{
+ const articles=d.articles.map(({tag,title,subtitle,body})=>({tag,title,subtitle,body,image:null,imageCaption:"",imageCredit:""}));
+ const edition=phase==="pre"?{day,phase,extraordinary:d.extraordinary||null,kickoff:d.kickoff,articles,publishedAt:now,automatic:true}:{articles,photo:null,playerStories:d.playerStories||null,modules:{chronicle:true,coach:true,players:true,regrets:true},publishedAt:now,automatic:true};
+ const payload=JSON.stringify(edition);
+ const sql=phase==="pre"?"UPDATE fp_gazette_pre SET published=?,updated=? WHERE day=? AND published IS NULL AND draft=? AND updated=? AND EXISTS (SELECT 1 FROM fp_gazette_autopublish WHERE id=1 AND enabled=1) AND EXISTS (SELECT 1 FROM fp_deadlines WHERE day=? AND kickoff=? AND kickoff>?)":"INSERT OR IGNORE INTO fp_gazette_editions(day,payload,updated) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM fp_gazette_drafts WHERE day=? AND payload=? AND updated=?) AND EXISTS (SELECT 1 FROM fp_gazette_autopublish WHERE id=1 AND enabled=1) AND (SELECT COUNT(*) FROM fp_results WHERE day=? AND confirmed=1)=4 AND (SELECT MAX(updated) FROM fp_results WHERE day=? AND confirmed=1)<=?";
+ const stmt=phase==="pre"?db.prepare(sql).bind(payload,now,day,row.draft,row.updated,day,d.kickoff,now):db.prepare(sql).bind(day,payload,now,day,row.draft,row.updated,day,day,row.updated);
+ const result=await stmt.run();if(!result.meta?.changes)continue;
+ await db.prepare("INSERT INTO fp_gazette_publication_log VALUES (?,?, 'published',?,NULL) ON CONFLICT(day,phase) DO UPDATE SET status='published',updated=excluded.updated,error=NULL").bind(day,phase,now).run();
+ }catch(e){await db.prepare("INSERT INTO fp_gazette_publication_log VALUES (?,?, 'error',?,?) ON CONFLICT(day,phase) DO UPDATE SET status='error',updated=excluded.updated,error=excluded.error WHERE status<>'published'").bind(day,phase,now,String(e.message||e).slice(0,300)).run();}
+ }
+ }
+}
 export async function fpGazetteScheduled(env){
  const db=env.DB;await fpGazetteScheduleSchema(db);
- if(!(await db.prepare("SELECT enabled FROM fp_gazette_schedule WHERE id=1").first())?.enabled||!env.AI)return;
+ if(!(await db.prepare("SELECT enabled FROM fp_gazette_schedule WHERE id=1").first())?.enabled)return;
  const now=Date.now(),next=await db.prepare("SELECT day,kickoff FROM fp_deadlines WHERE day BETWEEN 1 AND 21 AND kickoff>? ORDER BY kickoff LIMIT 1").bind(now).first();
  const last=await db.prepare("SELECT day FROM fp_results WHERE confirmed=1 AND day BETWEEN 1 AND 21 GROUP BY day HAVING COUNT(*)=4 ORDER BY day DESC LIMIT 1").first();
- const plan=await fpEditorialPlan(db),candidates=[];if(next&&plan[next.day]?.pre&&now>=plan[next.day].pre.prepare)candidates.push({day:next.day,phase:"pre"});if(last){const w=plan[last.day];if(w?.post&&!w.post.mergedInto&&now>=w.post.prepare)candidates.push({day:last.day,phase:"post"});}
+ const plan=await fpEditorialPlan(db);await fpGazetteAutoPublish(db,plan,now);if(!env.AI)return;const candidates=[];if(next&&plan[next.day]?.pre&&now>=plan[next.day].pre.prepare)candidates.push({day:next.day,phase:"pre"});if(last){const w=plan[last.day];if(w?.post&&!w.post.mergedInto&&now>=w.post.prepare)candidates.push({day:last.day,phase:"post"});}
  for(const {day,phase} of candidates){
  const exists=phase==="pre"?await db.prepare("SELECT day FROM fp_gazette_pre WHERE day=? AND (draft IS NOT NULL OR published IS NOT NULL)").bind(day).first():await db.prepare("SELECT day FROM fp_gazette_drafts WHERE day=? UNION SELECT day FROM fp_gazette_editions WHERE day=?").bind(day,day).first();
  if(exists)continue;
@@ -860,9 +901,9 @@ if(path==="/api/auth/gazette-edition"){
 if(path==="/api/auth/gazette-schedule"){
  const u=await permissions(db,await session(req,db));if(u?.level!==3)return json({error:"Accesso riservato"},403);
  await fpGazetteScheduleSchema(db);
- if(req.method==="POST"){if(req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Origine non valida"},403);const b=await req.json();if(typeof b.enabled!=="boolean")return json({error:"Valore non valido"},400);await db.prepare("UPDATE fp_gazette_schedule SET enabled=? WHERE id=1").bind(b.enabled?1:0).run();}
+ if(req.method==="POST"){if(req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Origine non valida"},403);const b=await req.json();if(typeof b.enabled!=="boolean"&&typeof b.autoPublish!=="boolean")return json({error:"Valore non valido"},400);if(typeof b.enabled==="boolean")await db.prepare("UPDATE fp_gazette_schedule SET enabled=? WHERE id=1").bind(b.enabled?1:0).run();if(typeof b.autoPublish==="boolean")await db.prepare("UPDATE fp_gazette_autopublish SET enabled_at=CASE WHEN enabled=0 AND ?=1 THEN ? ELSE enabled_at END,enabled=? WHERE id=1").bind(b.autoPublish?1:0,Date.now(),b.autoPublish?1:0).run();}
  else if(req.method!=="GET")return json({error:"Metodo non valido"},405);
- const config=await db.prepare("SELECT enabled FROM fp_gazette_schedule WHERE id=1").first(),jobs=await db.prepare("SELECT day,phase,status,attempts,updated,error FROM fp_gazette_jobs ORDER BY updated DESC LIMIT 30").all();return json({enabled:!!config.enabled,jobs:jobs.results});
+ const config=await db.prepare("SELECT enabled FROM fp_gazette_schedule WHERE id=1").first(),jobs=await db.prepare("SELECT day,phase,status,attempts,updated,error FROM fp_gazette_jobs ORDER BY updated DESC LIMIT 30").all();const publication=await db.prepare("SELECT enabled,enabled_at FROM fp_gazette_autopublish WHERE id=1").first(),publications=await db.prepare("SELECT day,phase,status,updated,error FROM fp_gazette_publication_log ORDER BY updated DESC LIMIT 30").all();return json({enabled:!!config.enabled,autoPublish:!!publication?.enabled,enabledAt:publication?.enabled_at||null,jobs:jobs.results,publications:publications.results});
 }
 if(path==="/api/auth/gazette-vigilia"){
  const u=internalToken===fpGazetteCronToken?{level:3}:await permissions(db,await session(req,db));if(!u||!(u.level===3||(u.views.includes("calendario")&&u.views.includes("classifica"))))return json({error:"Non autorizzato"},403);
