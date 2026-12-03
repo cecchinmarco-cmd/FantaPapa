@@ -1,5 +1,5 @@
-import {auth} from "./auth.js";
-export default {async scheduled(){/* V207: availability is imported by admin; no external API calls. */},async fetch(request,env){
+import {auth,fpGazetteScheduled} from "./auth.js";
+export default {async scheduled(event,env,ctx){ctx.waitUntil(fpGazetteScheduled(env).catch(e=>console.error("PapaGazzetta scheduler",e)));},async fetch(request,env){
  const path=new URL(request.url).pathname;
  if(path.startsWith("/api/auth/"))return auth(request,env,path);
  // Return the browser-generated PDF with a real filename; no storage or database writes.
