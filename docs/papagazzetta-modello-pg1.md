@@ -1,0 +1,33 @@
+# PapaGazzetta — modello permanente PG-1
+
+**Versione approvata: 4 dicembre 2026, La Vigilia G3.** Riferimento: `PapaGazzetta_G3_La_Vigilia_completa.pdf`. La prima pagina approvata ha il titolo «RE, È L’ORA?», foto prevalentemente in bianco e nero, carta rosa, richiami gialli e rossi. La versione PDF completa ha otto pagine. Questo documento fissa il modello di continuità, non una nuova funzionalità già integrata nel sito.
+
+## Identità grafica da mantenere
+
+- A4 verticale, fondo rosa #F5D0D9; nero #171316; rosso #A9162B; giallo #F6C42F; fondi dei riquadri #FBE3E8. La palette e la testata non devono cambiare a ogni uscita.
+- Testata `La PapaGazzetta` grande, serif bold italic; titoli forti serif condensed bold; occhielli sans condensed bold; corpo serif leggibile e in colonne; sommari serif corsivi. Accenti rossi/gialli su occhielli e titoli, non su tutto il corpo.
+- Griglia a due o tre colonne; margini circa 24 pt in A4 e separatori sottili; niente successione di card identiche. Foto prevalentemente monocromatiche, ritagli editoriali, didascalia e credito. Foto personali originali solo se autorizzate; illustrazioni generate dichiarate come tali. Mai presentare una foto sintetica come fotografia documentaria di un giocatore reale.
+- Copertina con testata, data, stagione/fase/giornata, una notizia dominante (circa due terzi della parte alta), foto principale, notizia laterale, due richiami secondari, striscia di servizio inferiore. Riferimenti a pagine effettive. La gerarchia segue la notizia, non la posizione in classifica: un primato mantenibile non è di per sé una fuga.
+- Pagine interne: testatina e numerazione costanti, titolo e sommario, griglia a colonne, confronto statistico fra squadre, quote autentiche, foto o visualizzazione significativa, box di approfondimento e pronostico. Variare il ritmo delle pagine: non tutte devono avere la stessa gabbia. Le statistiche possono usare barre, tabelle e grandi numeri.
+- Schema di riferimento per una Vigilia a otto pagine: 1 copertina; 2–5 quattro partite, con maggiore rilievo alla notizia più forte; 6 osservatorio e classifica; 7 infermeria e pronostici; 8 Sala Stampa, RompiPapa e dietro le quinte. È una gabbia flessibile, non un vincolo editoriale rigido. Dopogara: stesso stile, adattato a risultati, tabellini, episodi, rimpianti, migliori/peggiori e memoria storica.
+
+## Dossier: fonte unica dei fatti
+
+La redazione deve ricevere un dossier strutturato, non chiedere all'amministratore di ricostruire manualmente i dati ogni volta. Conservare ed estendere l'esportazione già esistente. Campi essenziali: data/ora di snapshot e kickoff; calendario; classifica ufficiale e criteri di parità; risultati convalidati; fantapunti e fantagol distinti; precedenti stagionali e storici verificati; rose con ID, proprietario, ruolo, prezzo e rendimento recente con numero di osservazioni; indisponibilità (stato, fonte, data/ora); dichiarazioni originali approvate e ruolo; partecipazione alla finestra chiusa; stato delle consegne senza contenuto privato; palmarès, soprannomi e identità storiche; notizie reali esterne con fonte e data.
+
+## Metodo editoriale (vincolante)
+
+1. Calcolare statistiche, fasce gol, distacchi, scenari di classifica, conteggi, rendimento e indisponibili fuori dal modello di scrittura. Conservare riferimenti ai fatti e distinguere campioni di dimensioni diverse. Una media su cinque richiede cinque osservazioni.
+2. Identificare tutte e quattro le sfide, le storie migliori, i paradossi e i collegamenti con la cronaca reale. La notizia principale non è necessariamente il capolista. Non scrivere una fuga se manca un distacco significativo o se una vittoria mantiene soltanto il vantaggio. Presentare i pronostici come valutazioni editoriali motivate, non percentuali inventate.
+3. Scrivere in italiano sportivo naturale, brillante, goliardico, con discorso diretto autentico. Le dichiarazioni arricchiscono le statistiche e non le sostituiscono. Non inventare repliche fra interventi indipendenti; l'accostamento è una scelta della redazione. Nessuna motivazione certa per il mancato intervento. Non chiamare ritardo la mancata consegna prima della scadenza. Stato consegne fotografato al momento dell'edizione.
+4. Memoria: i fondatori sono cinque; Michele, Marco e Alfonso sono i tre ancora in attività senza interruzioni; Ciccio è un ex fantallenatore/spettatore, il quinto non è nella lega attuale. Scrivere Tomaso con una sola m. Usare «il Re» per il bicampione quando opportuno. Le provocazioni sui conteggi sono sfottò, non prove di irregolarità. Rispettare storia e soprannomi documentati.
+5. Revisione obbligatoria di ogni affermazione. Verificare proprietario e ID dei calciatori, omonimie, nomi, fonte dell'infermeria, punteggi, soglie, classifica, citazioni e conteggi. Un giocatore in dubbio non è squalificato; un'assenza di segnalazioni non è certezza di disponibilità. Partecipazione alla Sala Stampa non equivale a un sondaggio. Non rivelare formazioni riservate. Verificare la copertura di tutte le partite; togliere ripetizioni, tecnicismi e frasi prive di significato.
+6. Impaginare i contenuti verificati con un template deterministico, non delegare testo e grafica a un'unica generazione AI di un'immagine. I numeri del PDF devono essere testo selezionabile, non testo inventato nelle fotografie. Conservare il PDF finale e la versione del modello usata nell'archivio privato; nessun dossier o fotografia personale nel repository pubblico.
+
+## Integrazione e collaudo
+
+Separare `dossier -> fatti calcolati -> piano editoriale -> scrittura -> revisione -> render PG-1 -> approvazione/pubblicazione`. Il salvataggio del modello non significa che l'attuale renderer web sia stato sostituito. Prima di attivare l'autopubblicazione: integrare i precedenti storici e tutti i dati mancanti, generare un'edizione completa da un dossier reale senza inserimenti ripetuti, controllare le citazioni, verificare la resa PDF e confrontarla con il riferimento G3. Non pubblicare se fallisce una verifica fattuale o grafica. Mantenere la generazione programmata già collaudata e la pubblicazione manuale finché non è superato questo collaudo. Non alterare i motori di formazione o importazione voti per implementare il giornale.
+
+## Regola di continuità
+
+Le prossime modifiche sono incrementali: PG-1 resta il riferimento fino a una nuova versione approvata esplicitamente dall'amministratore. Non riscrivere da zero criteri, testata e gabbia. Una nuova versione deve dichiarare cosa cambia e conservare quella precedente. Il modello grafico è distinto dai contenuti giornalistici e dalle foto di ciascuna edizione.
