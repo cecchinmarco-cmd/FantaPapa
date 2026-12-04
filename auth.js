@@ -896,9 +896,9 @@ if(path==="/api/auth/press"){
  if(b.action==="withdraw"){await db.prepare("DELETE FROM fp_press WHERE season=? AND day=? AND phase=? AND username=? AND status<>'approved'").bind(season,b.day,b.phase,u.username).run();return json({ok:true});}
  if(b.action!=="submit"||typeof b.body!=="string"||!b.body.trim()||b.body.trim().length>1500)return json({error:"Scrivi da 1 a 1500 caratteri"},400);
  const existing=await db.prepare("SELECT status FROM fp_press WHERE season=? AND day=? AND phase=? AND username=?").bind(season,b.day,b.phase,u.username).first();
- if(existing?.status==="approved")return json({error:"Dichiarazione già approvata: contatta la redazione"},409);
+ // Approved statements may be revised while the editorial window is open.
  const now=Date.now();
- await db.prepare("INSERT INTO fp_press(season,day,phase,username,profile,body,status,created,updated) VALUES (?,?,?,?,?,?,'pending',?,?) ON CONFLICT(season,day,phase,username) DO UPDATE SET body=excluded.body,status='pending',updated=excluded.updated WHERE fp_press.status<>'approved'").bind(season,b.day,b.phase,u.username,u.team?"fantallenatore":"spettatore",b.body.trim(),now,now).run();
+ await db.prepare("INSERT INTO fp_press(season,day,phase,username,profile,body,status,created,updated) VALUES (?,?,?,?,?,?,'pending',?,?) ON CONFLICT(season,day,phase,username) DO UPDATE SET body=excluded.body,status='pending',updated=excluded.updated").bind(season,b.day,b.phase,u.username,u.team?"fantallenatore":"spettatore",b.body.trim(),now,now).run();
  return json({ok:true});
 }
 // V244: read-only catalogue of published issues; never return working drafts.
