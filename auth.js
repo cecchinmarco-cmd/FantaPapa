@@ -190,7 +190,7 @@ async function fpGazzettaApi(req,db){
  const u=await permissions(db,await session(req,db));
  if(u?.level!==3||req.method!=="POST"||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Accesso riservato"},403);
  const raw=await req.text();if(raw.length>120000)return json({error:"Testo troppo lungo"},413);
- let b,p;try{b=JSON.parse(raw);if(typeof b.text!=="string"||!["preview","import"].includes(b.action))throw Error("Richiesta non valida");p=parseGazzetta(b.text);}catch(e){return json({error:e.message},400);}
+ let b,p;try{b=JSON.parse(raw);if(typeof b.text!=="string"||!["preview","import"].includes(b.action))throw Error("Richiesta non valida");p=parseGazzetta(b.text,{day:b.day,clock:b.clock});}catch(e){return json({error:e.message},400);}
  const now=Date.now(),today=new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Rome",year:"numeric",month:"2-digit",day:"2-digit"}).format(now);
  if(!Number.isInteger(p.day)||p.day<12||p.day>32)return json({error:"Giornata fuori campionato"},400);
  if(!/^\d{4}-\d{2}-\d{2}$/.test(b.sourceDate||"")||b.sourceDate>today||!Number.isFinite(Date.parse(b.sourceDate+"T00:00:00Z")))return json({error:"Indicare la data effettiva di aggiornamento della fonte"},400);

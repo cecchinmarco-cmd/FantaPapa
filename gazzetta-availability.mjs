@@ -1,16 +1,16 @@
-export function parseGazzetta(raw){
- const lines=String(raw).split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
- const header=lines.findIndex(x=>/^Gli indisponibili della \d+ª giornata di Serie A$/i.test(x));
- if(header<0)throw Error("Intestazione della giornata non trovata");
- const day=Number(lines[header].match(/\d+/)[0]);
- const time=lines.slice(header+1,header+5).find(x=>/^Aggiornato /i.test(x))||"";
- const clock=time.match(/(?:alle|ore)\s+(\d{1,2}:\d{2})/i)?.[1];
- if(!clock)throw Error("Orario di aggiornamento della fonte non trovato");
+export function parseGazzetta(raw, options={}){
+ const lines=String(raw).split(/\r?\n/).map(x=>x.replace(/\u00a0/g," ").trim()).filter(Boolean);
+ const header=lines.findIndex(x=>/indisponibili.*\b\d+\s*[ª°a]?\s*giornata/i.test(x));
+ const day=header>=0?Number(lines[header].match(/\d+/)[0]):Number(options.day);
+ if(!Number.isInteger(day)||day<1||day>38)throw Error("Indica la giornata di Serie A oppure copia il titolo della lista.");
+ const time=lines.find(x=>/aggiornat[oa]/i.test(x)&&/\d{1,2}:\d{2}/.test(x))||"";
+ const clock=time.match(/\d{1,2}:\d{2}/)?.[0]||options.clock;
+ if(!/^([01]?\d|2[0-3]):[0-5]\d$/.test(clock||""))throw Error("Indica l’orario effettivo riportato sulla Gazzetta.");
  const clubs={Lazio:"LAZ",Roma:"ROM",Inter:"INT",Milan:"MIL",Como:"COM",Frosinone:"FRO",Juventus:"JUV",Napoli:"NAP",Bologna:"BOL",Atalanta:"ATA",Genoa:"GEN",Cagliari:"CAG",Torino:"TOR",Monza:"MON",Lecce:"LEC",Fiorentina:"FIO",Udinese:"UDI",Sassuolo:"SAS",Parma:"PAR",Venezia:"VEN"};
- const end=lines.findIndex((x,i)=>i>header&&/^(I più commentati|RCS MediaGroup S\.p\.A\.)$/i.test(x));
- if(end<0)throw Error("Fine elenco non trovata: copia la pagina completa");
- const blocks=[];for(let i=header+1;i<end;i++){if(clubs[lines[i]]&&lines[i]===lines[i+1]&&/^\d+ indisponibil[ei]$/i.test(lines[i+2]||""))blocks.push({team:lines[i],code:clubs[lines[i]],count:Number(lines[i+2].match(/\d+/)[0]),start:i+3,index:i});}
- if(!blocks.length||new Set(blocks.map(b=>b.code)).size!==blocks.length)throw Error("Blocchi squadra mancanti o duplicati");
+ const footer=lines.findIndex((x,i)=>i>header&&/^(I più commentati|RCS MediaGroup S\.p\.A\.|Links utili|Link utili|Sitemap)$/i.test(x));
+ const end=footer<0?lines.length:footer;
+ const blocks=[];for(let i=header+1;i<end;i++){if(clubs[lines[i]]){const j=lines[i]===lines[i+1]?i+2:i+1;if(/^\d+ indisponibil[ei]$/i.test(lines[j]||"")){blocks.push({team:lines[i],code:clubs[lines[i]],count:Number(lines[j].match(/\d+/)[0]),start:j+1,index:i});i=j;}}}
+ if(!blocks.length)throw Error("Nessuna squadra riconosciuta. Apri la lista completa Gazzetta e copia anche i nomi dei giocatori, non soltanto il fondo pagina.");if(new Set(blocks.map(b=>b.code)).size!==blocks.length)throw Error("Squadre duplicate: copia una sola lista.");
  const records=[];
  const role=/^(Portiere|Difensore|Centrocampista|Attaccante|-)$/i;
  const returnPattern=/^(Da valutare|Stagione finita|Rientro alla \d+)$/i;
