@@ -1,5 +1,38 @@
+const articleClubs={Lazio:"LAZ",Roma:"ROM",Inter:"INT",Milan:"MIL",Como:"COM",Frosinone:"FRO",Juventus:"JUV",Napoli:"NAP",Bologna:"BOL",Atalanta:"ATA",Genoa:"GEN",Cagliari:"CAG",Torino:"TOR",Monza:"MON",Lecce:"LEC",Fiorentina:"FIO",Udinese:"UDI",Sassuolo:"SAS",Parma:"PAR",Venezia:"VEN"};
+function parseArticle(lines){
+ const title=/^Indisponibili Serie A:.*?\b(\d+)\s*[ª°a]?\s+giornata/i;
+ const first=lines.findIndex(x=>title.test(x));
+ const end=lines.findIndex((x,i)=>i>first&&/^(Leggi anche|POTREBBE INTERESSARTI ANCHE|© RIPRODUZIONE RISERVATA|RCS MediaGroup S\.p\.A\.)$/i.test(x));
+ const body=lines.slice(first,end<0?undefined:end);
+ const days=[...new Set(body.filter(x=>title.test(x)).map(x=>Number(x.match(title)[1])))];
+ if(days.length!==1)throw Error("Giornata della fonte assente o ambigua.");
+ const dateLine=body.find(x=>/^\d{1,2}\s+[a-zà]+\s*[-–—]\s*\d{1,2}:\d{2}/i.test(x));
+ const clock=dateLine?.match(/\b(\d{1,2}:\d{2})\b/)?.[1];
+ if(!clock)throw Error("Orario di aggiornamento non trovato: copia anche la data dell’articolo.");
+ const blocks=[],records=[];
+ for(let i=0;i<body.length;i++)if(Object.hasOwn(articleClubs,body[i]))blocks.push({team:body[i],index:i});
+ if(!blocks.length||new Set(blocks.map(x=>x.team)).size!==blocks.length)throw Error("Squadre mancanti o duplicate.");
+ for(let k=0;k<blocks.length;k++){
+  const {team,index}=blocks[k],chunk=body.slice(index+1,blocks[k+1]?.index??body.length);
+  for(const [label,status] of [["Infortunati","injured"],["Squalificati","suspended"]]){
+   const rows=chunk.filter(x=>new RegExp("^"+label+"\\s*:","i").test(x));
+   if(rows.length!==1)throw Error(team+": elenco "+label.toLowerCase()+" mancante o duplicato.");
+   const list=rows[0].replace(/^[^:]+:\s*/,"").replace(/\.\s*$/,"").trim();
+   if(/^nessun[oa]$/i.test(list))continue;
+   for(const item of list.split(/,\s*(?![^()]*\))/)){
+    const m=item.trim().match(/^([^()]+?)\s*\(([^()]+)\)$/);
+    if(!m||!m[1].trim()||!m[2].trim())throw Error(team+": nominativo non riconosciuto: "+item);
+    const note=m[2].trim();
+    records.push({team,code:articleClubs[team],name:m[1].trim(),role:"-",status:status==="suspended"?status:/da valutare/i.test(note)?"doubt":"injured",note});
+   }
+  }
+ }
+ if(blocks.length!==20)throw Error("Articolo incompleto: "+blocks.length+" squadre su 20. Copia l’intero elenco.");
+ return {day:days[0],clock,records,teams:blocks.length,missing:[],sourceLabel:dateLine};
+}
 export function parseGazzetta(raw, options={}){
  const lines=String(raw).split(/\r?\n/).map(x=>x.replace(/\u00a0/g," ").trim()).filter(Boolean);
+ if(lines.some(x=>/^Indisponibili Serie A:.*?\b\d+\s*[ª°a]?\s+giornata/i.test(x)))return parseArticle(lines);
  const header=lines.findIndex(x=>/indisponibili.*\b\d+\s*[ª°a]?\s*giornata/i.test(x));
  const day=header>=0?Number(lines[header].match(/\d+/)[0]):Number(options.day);
  if(!Number.isInteger(day)||day<1||day>38)throw Error("Indica la giornata di Serie A oppure copia il titolo della lista.");
