@@ -186,6 +186,15 @@ async function fpGazzettaSchema(db){await db.batch([
  db.prepare("CREATE TABLE IF NOT EXISTS fp_gazzetta_import(day INTEGER PRIMARY KEY, source_time TEXT NOT NULL, source_date TEXT NOT NULL, updated INTEGER NOT NULL, matched INTEGER NOT NULL, total INTEGER NOT NULL)"),
  db.prepare("CREATE TABLE IF NOT EXISTS fp_gazzetta_availability(day INTEGER NOT NULL, player_id INTEGER NOT NULL,status TEXT NOT NULL,note TEXT NOT NULL,updated INTEGER NOT NULL,PRIMARY KEY(day,player_id))")
 ]);}
+async function fpGazzettaSourceApi(req,db){
+ const u=await permissions(db,await session(req,db));if(u?.level!==3)return json({error:"Accesso riservato"},403);
+ const fallback="https://fantacampionato.gazzetta.it/22/news";
+ await db.prepare("CREATE TABLE IF NOT EXISTS fp_gazzetta_source (id INTEGER PRIMARY KEY CHECK(id=1), url TEXT NOT NULL)").run();
+ if(req.method==="GET"){const row=await db.prepare("SELECT url FROM fp_gazzetta_source WHERE id=1").first();return json({url:row?.url||fallback});}
+ if(req.method!=="POST"||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Richiesta non consentita"},403);
+ let url;try{const b=await req.json();if(typeof b.url!=="string"||b.url.length>2048)throw Error();url=new URL(b.url.trim());if(url.protocol!=="https:"||url.username||url.password||url.port||!(url.hostname==="gazzetta.it"||url.hostname.endsWith(".gazzetta.it")))throw Error();}catch{return json({error:"Inserisci un indirizzo HTTPS valido della Gazzetta."},400);}
+ await db.prepare("INSERT INTO fp_gazzetta_source(id,url) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET url=excluded.url").bind(url.href).run();return json({url:url.href});
+}
 async function fpGazzettaApi(req,db){
  const u=await permissions(db,await session(req,db));
  if(u?.level!==3||req.method!=="POST"||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Accesso riservato"},403);
@@ -1103,6 +1112,7 @@ if(path==='/api/auth/simulation')return await fpSimApi(req,db);
 if(path==='/api/auth/validation-preview')return await fpValidationApi(req,db);
 if(path==='/api/auth/formation-progress')return await formationProgressApi(req,db);
 if(path.startsWith('/api/auth/formation'))return await formationApi(req,db,path);
+if(path==='/api/auth/gazzetta-source')return await fpGazzettaSourceApi(req,db);
 if(path==='/api/auth/gazzetta-availability')return await fpGazzettaApi(req,db);
 if(path==='/api/auth/player-availability')return await fpAvailabilityApi(req,db);
 if(path==='/api/auth/rosters'||path==='/api/auth/rosters/import'||path==='/api/auth/stats/import')return await rosterApi(req,db,path);
