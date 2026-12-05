@@ -296,9 +296,11 @@ await db.batch([db.prepare("CREATE TABLE IF NOT EXISTS fp_deadlines (day INTEGER
 await db.prepare("CREATE TABLE IF NOT EXISTS fp_override (day INTEGER PRIMARY KEY, until_ms INTEGER NOT NULL)").run();
 // Official Serie A kickoffs through round 19, published 25 September 2026. Preserve administrator corrections.
 const officialKickoffs=["2026-11-21T15:00:00+01:00","2026-11-27T20:45:00+01:00","2026-12-04T20:45:00+01:00","2026-12-11T20:45:00+01:00","2026-12-18T18:30:00+01:00","2027-01-02T12:30:00+01:00","2027-01-05T18:30:00+01:00","2027-01-09T15:00:00+01:00"];
-await db.batch(officialKickoffs.map((t,i)=>db.prepare("INSERT OR IGNORE INTO fp_deadlines(day,kickoff) VALUES (?,?)").bind(i+1,Date.parse(t))));
+const officialRows=officialKickoffs.flatMap((t,i)=>[i+1,Date.parse(t)]), officialValues=officialKickoffs.map(()=>"(?,?)").join(",");
+await db.prepare("INSERT OR IGNORE INTO fp_deadlines(day,kickoff) VALUES "+officialValues).bind(...officialRows).run();
 // Repair only future deadlines matching the known erroneous +1h conversion; preserve other administrator adjustments.
-await db.batch(officialKickoffs.map((t,i)=>db.prepare("UPDATE fp_deadlines SET kickoff=? WHERE day=? AND kickoff=? AND kickoff>? AND ?>?").bind(Date.parse(t),i+1,Date.parse(t)+3600000,Date.now(),Date.parse(t),Date.now())));
+const deadlineNow=Date.now();
+await db.prepare("WITH expected(day,kickoff) AS (VALUES "+officialValues+") UPDATE fp_deadlines SET kickoff=(SELECT e.kickoff FROM expected e WHERE e.day=fp_deadlines.day) WHERE EXISTS (SELECT 1 FROM expected e WHERE e.day=fp_deadlines.day AND fp_deadlines.kickoff=e.kickoff+3600000 AND fp_deadlines.kickoff>? AND e.kickoff>?)").bind(...officialRows,deadlineNow,deadlineNow).run();
 
 const url=new URL(req.url),day=Number(url.searchParams.get("day")),owner=url.searchParams.get("owner")||u.username;
 const allOwners=["marco",...players],validDay=n=>Number.isInteger(n)&&n>=1&&n<=21;
