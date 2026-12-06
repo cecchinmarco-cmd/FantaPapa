@@ -390,9 +390,42 @@ function calculateSheetProgressCore(p,votes){
  changes.sort((a,b)=>b.gain-a.gain);const finalIds=initialIds.map(id=>changes.slice(0,2).find(c=>c.replace===id)?.incoming||id);
  return {initial:initialIds.length,final:finalIds.length,initialTotal:sum(initialIds),finalTotal:sum(finalIds),votes:fv,initialIds,finalIds,reserveIds,module:p.modules[c.index],changes:changes.slice(0,2),provisional:true,allKnown:true};
 }
+// Conservative module dominance for live FIN. Remove a module only when another
+// must beat it on the same first three criteria as calculateSheetProgressCore,
+// for every completion of the unknown votes. Never infer from provisional XI.
+function fpPossibleFinModules(p,votes,mods){
+ const roles=["P","D","C","A"];
+ const info=roles.map(role=>{
+  const ids=(p.order?.[role]||[]).map(String),must=ids.filter(id=>(p.exceptions||[]).some(e=>e.type==="must"&&String(e.id)===id));
+  const valid=id=>Number.isFinite(votes[id]?.[2])&&["T","S"].includes(votes[id]?.[0]);
+  const starter=id=>valid(id)&&votes[id][0]==="T";
+  return {must:must.length,allMustValid:must.every(valid),allMustStart:must.every(starter),knownValid:ids.filter(valid).length,knownStart:ids.filter(starter).length,preferences:role==="P"?[]:(p.departments?.[role]||[])};
+ });
+ const score=(r,n)=>r.preferences.includes(n)?r.preferences.length-r.preferences.indexOf(n):0;
+ const dominates=(a,b)=>{
+  const mustDiff=info.reduce((sum,r,i)=>sum+Math.min(a[i],r.must)-Math.min(b[i],r.must),0);
+  if(mustDiff!==0)return mustDiff>0;
+  // Increasing a role cannot lose valid XI members; if sufficient known valid
+  // players exist, the guaranteed gain offsets reductions elsewhere.
+  const minCountDiff=info.reduce((sum,r,i)=>{
+   const x=a[i],y=b[i];return sum+(x<=y?x-y:r.allMustValid?Math.max(0,Math.min(x,r.knownValid)-y):0);
+  },0);
+  if(minCountDiff!==0)return minCountDiff>0;
+  // The actual engine compares protected A, then C, then D.
+  for(const i of [3,2,1]){
+   if(a[i]===b[i])continue;
+   const r=info[i],lower=r.allMustStart&&r.knownStart>=a[i]?score(r,a[i]):0,upper=score(r,b[i]);
+   if(lower>upper)return true;
+   if(lower<upper)return false;
+  }
+  return false;
+ };
+ const possible=mods.filter(b=>!mods.some(a=>a!==b&&dominates(a,b)));
+ return possible.length?possible:mods;
+}
 function guaranteedPartialIds(p,votes){
  const roles=["P","D","C","A"],must=new Set((p.exceptions||[]).filter(x=>x.type==="must").map(x=>String(x.id))),first=new Set((p.exceptions||[]).filter(x=>x.type==="first").map(x=>String(x.id)));
- const mods=(p.modules||[]).map(m=>[1,...m.split("-").map(Number)]).filter(a=>a.length===4&&a.reduce((x,y)=>x+y,0)===11);
+ const mods=fpPossibleFinModules(p,votes,(p.modules||[]).map(m=>[1,...m.split("-").map(Number)]).filter(a=>a.length===4&&a.reduce((x,y)=>x+y,0)===11));
  if(!mods.length)return [];
  const states=roles.map((role,i)=>{
   const base=(p.order?.[role]||[]).map(String),pending=base.filter(id=>!Array.isArray(votes[id])),sizes=[...new Set(mods.map(m=>m[i]))],out=[];
