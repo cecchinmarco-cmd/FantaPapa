@@ -423,7 +423,45 @@ function fpPossibleFinModules(p,votes,mods){
  const possible=mods.filter(b=>!mods.some(a=>a!==b&&dominates(a,b)));
  return possible.length?possible:mods;
 }
+// Late-round FIN: use the actual module selector for every remaining presence
+// combination. Unknown vote magnitudes are never guessed for certification.
+// For each selected XI, derive conservative gain intervals and certify only
+// players present under every feasible selection of the two improvements.
+function fpExactLateFin(p,votes){
+ const roles=["P","D","C","A"],ids=roles.flatMap(k=>(p.order?.[k]||[]).map(String)),pending=ids.filter(id=>!Array.isArray(votes[id]));
+ if(pending.length>5)return null;
+ const first=new Set((p.exceptions||[]).filter(x=>x.type==="first").map(x=>String(x.id))),must=new Set((p.exceptions||[]).filter(x=>x.type==="must").map(x=>String(x.id))),unknown=new Set(pending),status={...votes};
+ let common=null;
+ function visit(j){
+  if(j<pending.length){const id=pending[j];for(const q of [["-",null,null],["T",null,null],["T",null,0],["S",null,0]]){status[id]=q;visit(j+1);if(common?.size===0)return;}return;}
+  const result=calculateSheetProgressCore(p,status);
+  const initial=new Set(result.initialIds||[]),certain=new Set([...initial].filter(id=>!unknown.has(id)));
+  const changes=[];
+  for(const k of roles){
+   const roleIds=(p.order?.[k]||[]).map(String),xi=roleIds.filter(id=>initial.has(id)&&!must.has(id)),incoming=(result.reserveIds||[]).find(id=>roleIds.includes(id));
+   if(!incoming||!xi.length)continue;
+   const known=xi.filter(id=>!unknown.has(id)).sort((a,b)=>status[a][2]-status[b][2]),weak=known[0],hasUnknown=xi.some(id=>unknown.has(id));
+   const inUnknown=unknown.has(incoming);
+   const max=inUnknown||hasUnknown?Infinity:Math.max(0,status[incoming][2]-status[weak][2]);
+   const min=inUnknown||!weak?0:Math.max(0,status[incoming][2]-status[weak][2]);
+   // A known outgoing player can only be the lowest known eligible player.
+   // Ties: include every equal known minimum to avoid false certainty.
+   const outs=weak&&(inUnknown||status[incoming][2]>status[weak][2])?known.filter(id=>status[id][2]===status[weak][2]):[];
+   changes.push({k,incoming,min,max,outs});
+  }
+  for(const c of changes){
+   const others=changes.filter(x=>x!==c);
+   // A potential change is excluded only if two others are strictly better.
+   if(c.max>0&&others.filter(x=>x.min>c.max).length<2)for(const id of c.outs)certain.delete(id);
+   // A guaranteed change must beat all but at most one competing upper bound.
+   if(!unknown.has(c.incoming)&&c.min>0&&others.filter(x=>x.max>=c.min).length<2)certain.add(c.incoming);
+  }
+  common=common===null?certain:new Set([...common].filter(id=>certain.has(id)));
+ }
+ visit(0);return [...(common||[])];
+}
 function guaranteedPartialIds(p,votes){
+ const exact=fpExactLateFin(p,votes);if(exact!==null)return exact;
  const roles=["P","D","C","A"],must=new Set((p.exceptions||[]).filter(x=>x.type==="must").map(x=>String(x.id))),first=new Set((p.exceptions||[]).filter(x=>x.type==="first").map(x=>String(x.id)));
  const mods=fpPossibleFinModules(p,votes,(p.modules||[]).map(m=>[1,...m.split("-").map(Number)]).filter(a=>a.length===4&&a.reduce((x,y)=>x+y,0)===11));
  if(!mods.length)return [];
