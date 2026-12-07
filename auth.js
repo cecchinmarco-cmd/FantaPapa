@@ -460,11 +460,39 @@ function fpExactLateFin(p,votes){
  }
  visit(0);return [...(common||[])];
 }
+// Minimum guaranteed seats: the prefix of known real starters cannot be
+// displaced by lower-priority pending players, except by the one allowed
+// improvement in that department. Respect must exceptions and LINK priority.
+function fpGuaranteedPrefix(p,votes,mods){
+ const roles=["P","D","C","A"],out=[];
+ if(!mods.length)return out;
+ const must=new Set((p.exceptions||[]).filter(e=>e.type==="must").map(e=>String(e.id)));
+ for(let i=0;i<roles.length;i++){
+  const k=roles[i],base=(p.order?.[k]||[]).map(String),n=Math.min(...mods.map(m=>m[i]));
+  if((p.pairs||[]).some(pair=>pair.some(id=>base.includes(String(id)))))continue;
+  const forced=base.filter(id=>must.has(id)),valid=id=>Number.isFinite(votes[id]?.[2])&&["T","S"].includes(votes[id]?.[0]);
+  const prefix=forced.filter(valid),slots=Math.max(0,n-forced.length);
+  const ordinary=[];
+  for(const id of base){
+   if(must.has(id))continue;
+   if(!Array.isArray(votes[id]))break;
+   if(votes[id][0]==="T"&&valid(id))ordinary.push(id);
+   if(ordinary.length>=slots)break;
+  }
+  const eligible=slots>0?ordinary.slice(0,slots):[];
+  // A strictly higher vote than another guaranteed ordinary starter cannot
+  // be the weakest eligible player, irrespective of the selected module.
+  const floor=Math.min(...eligible.map(id=>votes[id][2]));
+  out.push(...prefix,...eligible.filter(id=>votes[id][2]>floor));
+ }
+ return out;
+}
 function guaranteedPartialIds(p,votes){
  const exact=fpExactLateFin(p,votes);if(exact!==null)return exact;
  const roles=["P","D","C","A"],must=new Set((p.exceptions||[]).filter(x=>x.type==="must").map(x=>String(x.id))),first=new Set((p.exceptions||[]).filter(x=>x.type==="first").map(x=>String(x.id)));
  const mods=fpPossibleFinModules(p,votes,(p.modules||[]).map(m=>[1,...m.split("-").map(Number)]).filter(a=>a.length===4&&a.reduce((x,y)=>x+y,0)===11));
  if(!mods.length)return [];
+ const prefix=fpGuaranteedPrefix(p,votes,mods);
  const states=roles.map((role,i)=>{
   const base=(p.order?.[role]||[]).map(String),pending=base.filter(id=>!Array.isArray(votes[id])),sizes=[...new Set(mods.map(m=>m[i]))],out=[];
   if(!base.some(id=>Number.isFinite(votes[id]?.[2])&&["T","S"].includes(votes[id]?.[0])))return [{xi:[],possibleOut:[],incoming:null,minGain:0,maxGain:Infinity}];
@@ -477,17 +505,18 @@ function guaranteedPartialIds(p,votes){
    for(const n of sizes){const xi=rank.slice(0,n),bench=pool.filter(id=>!xi.includes(id)),incoming=bench.find(id=>first.has(id)&&!started(id))||bench.find(started)||bench[0],eligible=xi.filter(id=>valid(id)&&!must.has(id)),knownEligible=eligible.filter(id=>!uncertain(id)).sort((a,b)=>status[a][2]-status[b][2]);
     const possibleOut=[];let minGain=0,maxGain=0,guaranteedOut=null;
     if(incoming&&eligible.length){const weak=knownEligible[0];if(uncertain(incoming)||eligible.some(uncertain))maxGain=Infinity;else maxGain=Math.max(0,status[incoming][2]-status[weak][2]);
-     if(maxGain>0){if(weak&&(uncertain(incoming)||status[incoming][2]>status[weak][2]))possibleOut.push(weak);if(!uncertain(incoming)&&weak&&status[incoming][2]>status[weak][2]){minGain=status[incoming][2]-status[weak][2];if(!eligible.some(uncertain))guaranteedOut=weak;}}
+     if(maxGain>0){if(weak&&(uncertain(incoming)||status[incoming][2]>status[weak][2]))possibleOut.push(...knownEligible.filter(id=>status[id][2]===status[weak][2]));if(!uncertain(incoming)&&weak&&status[incoming][2]>status[weak][2]){minGain=status[incoming][2]-status[weak][2];if(!eligible.some(uncertain))guaranteedOut=weak;}}
     }
     out.push({xi:xi.filter(id=>!uncertain(id)&&valid(id)),possibleOut,incoming:incoming&&!uncertain(incoming)?incoming:null,minGain,maxGain,guaranteedOut});
    }
   }visit(0);return out;
  });
  const max=states.map(ss=>ss.reduce((m,s)=>Math.max(m,s.maxGain),0)),min=states.map(ss=>ss.reduce((m,s)=>Math.min(m,s.minGain),Infinity));
- return roles.flatMap((role,i)=>{let common=null;for(const s of states[i]){const ids=new Set(s.xi);if(s.maxGain>0&&min.filter((g,j)=>j!==i&&g>s.maxGain).length<2)for(const id of s.possibleOut)ids.delete(id);
+ const certified=roles.flatMap((role,i)=>{let common=null;for(const s of states[i]){const ids=new Set(s.xi);if(s.maxGain>0&&min.filter((g,j)=>j!==i&&g>s.maxGain).length<2)for(const id of s.possibleOut)ids.delete(id);
   if(s.incoming&&s.minGain>0&&max.filter((g,j)=>j!==i&&g>=s.minGain).length<2)ids.add(s.incoming);
   common=common===null?ids:new Set([...common].filter(id=>ids.has(id)));if(!common.size)break;
  }return [...(common||[])];});
+ return [...new Set([...certified,...prefix])];
 }
 const pdfEventFields=["goals","assists","conceded","yellowCards","redCards","ownGoals","penaltiesMissed","penaltiesSaved","penaltiesScored","penaltiesNotConceded"];
 const g13PdfEventSource="484998|Tomas|Bobcek|FRO|8|30000000\n205880|Marcus|Thuram|INT|8|20000000\n209737|Lautaro|Martinez|INT|7.5|11000000\n191794|Sandi|Lovric|UDI|7.5|10000000\n200439|Che|Adams|TOR|7|10000000\n449896|Gustav|Isaksen|LAZ|7|10000000\n581229|Petar|Sucic|INT|7|10000000\n497891|Oliver|Provstgaard|LAZ|7|10000000\n157008|Mattia|Zaccagni|LAZ|7|02000000\n245414|Nicolò|Zaniolo|UDI|7.5|01000000\n588118|Patrizio|Masini|FRO|7|01000000\n247099|Alessio|Zerbin|FRO|6.5|01000000\n561003|Gvidas|Gineitis|TOR|6|01000000\n171384|Nicolò|Barella|INT|7|00010000\n220238|Jurgen|Ekkelenkamp|UDI|7|00010000\n230843|-|Carlos Augusto|INT|6.5|00010000\n436416|Christos|Mandas|LAZ|7|00100000\n588403|Antoine|Hainaut|VEN|6.5|00010000\n449722|Jay|Idzes|SAS|6.5|00010000\n51940|David|De Gea|FIO|7|00100000\n235887|David|Neres|NAP|6|00010000\n62398|Nemanja|Matic|SAS|6|00010000\n499207|Ilario|Monterisi|FRO|6|00010000\n91990|Juan|Jesus|VEN|6|00010000\n219117|Jens|Odgaard|BOL|5.5|00010000\n617559|Nesta|Elphege|PAR|5.5|00010000\n489209|Nadir|Zortea|BOL|5.5|00010000\n543173|Albion|Rrahmani|VEN|5.5|00010000\n485066|Martin|Vitik|BOL|5.5|00010000\n451565|Saul|Coco|TOR|5|00010000\n449321|Enrico|Delprato|PAR|5|00010000\n624931|Alessandro|Marcandalli|GEN|5|00010000\n215983|Luca|Ranieri|FIO|5|00010000\n437784|Hans|Nicolussi Caviglia|PAR|5|00010000\n536474|Cher|Ndour|FIO|4.5|00010000\n201595|Lucas|Perri|TOR|6|00200000\n551128|Giovanni|Daffara|PAR|5.5|00300000\n184933|Justin|Bijlow|GEN|5.5|00400000";
