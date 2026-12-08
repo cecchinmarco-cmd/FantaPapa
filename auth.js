@@ -696,6 +696,39 @@ function fpSimulationAvailability(input,day,now=Date.now()){
  if(fpRealVotesComplete(input,day))return {enabled:false,reason:"Tutti i voti acquisiti"};
  return {enabled:true,reason:""};
 }
+// Probability estimates use the same completed-XI engine as manual simulation.
+function fpProbabilityEstimate(day,forms,roster,match,params={}){
+ const owners=match.map(o=>o.toLowerCase()),teams=owners.map(o=>roster.filter(p=>p.owner===o)),n=1200;
+ if(owners.some(o=>!forms[o])||teams.some(t=>t.length!==25)||teams.some(t=>t.some(p=>p.real&&!p.known)))throw Error("Formazioni o voti acquisiti incompleti");
+ const clamp=(v,lo,hi,d)=>Number.isFinite(v)?Math.max(lo,Math.min(hi,v)):d;
+ const settings={starter:clamp(params.starter,0,100,70),sub:clamp(params.sub,0,100,65),mean:clamp(params.mean,3,10,6),spread:clamp(params.spread,.25,3,1.25)};
+ let seed=873291;const rnd=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
+ const goal=clamp(params.goal,0,150,78),targetSide=params.side===1?1:0,target=Array.isArray(params.result)&&params.result.length===2&&params.result.every(x=>Number.isInteger(x)&&x>=0&&x<=20)?params.result:null;
+ const byScore={},outcomes=[0,0,0],totals=[[],[]],routes=new Map();let reached=0,exact=0;
+ for(let i=0;i<n;i++){
+  const maps=teams.map(t=>Object.fromEntries(t.map(p=>{
+   if(p.real)return [p.id,[p.presence,null,p.fv]];
+   const custom=params.players?.[p.id]||{},starter=clamp(custom.starter,0,100,settings.starter),sub=clamp(custom.sub,0,100,settings.sub);
+   const presence=p.presenceLocked?p.presence:rnd()*100<starter?"T":rnd()*100<sub?"S":"-";
+   const mean=clamp(custom.mean,-5,20,p.live&&Number.isFinite(p.fv)?p.fv:settings.mean),spread=clamp(custom.spread,.25,3,settings.spread);
+   const z=Math.sqrt(-2*Math.log(Math.max(1e-12,rnd())))*Math.cos(2*Math.PI*rnd());
+   const fv=presence==="-"?null:Math.round(Math.max(-5,Math.min(20,mean+spread*z))*2)/2;
+   return [p.id,[presence,null,fv]];
+  })));
+  const points=owners.map((o,j)=>calculateSheetProgressCore(forms[o],maps[j]).finalTotal+(j===0&&day<=14?2:0)),g=points.map(fpGoals);
+  points.forEach((v,j)=>totals[j].push(v));outcomes[g[0]>g[1]?0:g[0]===g[1]?1:2]++;
+  const key=g.join("–");byScore[key]=(byScore[key]||0)+1;
+  if(points[targetSide]>=goal)reached++;
+  if(target&&g[0]===target[0]&&g[1]===target[1])exact++;
+  if(target?g[0]===target[0]&&g[1]===target[1]:points[targetSide]>=goal){
+   const list=teams.flatMap((t,j)=>t.filter(p=>!p.real).map(p=>({id:p.id,name:p.name,owner:p.owner,presence:maps[j][p.id][0],fv:maps[j][p.id][2]})));
+   const key=list.map(p=>p.id+":"+p.presence).join("|");let route=routes.get(key);
+   if(!route){route={count:0,example:list,points,goals:g};routes.set(key,route)}route.count++;
+  }
+ }
+ const pct=x=>Math.round(x/n*1000)/10;
+ return {samples:n,settings,outcomes:outcomes.map(pct),scores:Object.entries(byScore).sort((a,b)=>b[1]-a[1]).slice(0,12).map(([score,count])=>({score,pct:pct(count)})),totals:totals.map(t=>({min:Math.min(...t),max:Math.max(...t),mean:Math.round(t.reduce((a,b)=>a+b,0)/n*10)/10})),goal,targetSide,reached:pct(reached),target,exact:pct(exact),routes:[...routes.values()].sort((a,b)=>b.count-a.count).slice(0,5).map(r=>({...r,pct:pct(r.count)}))};
+}
 async function fpSimApi(req,db){
  const u=await permissions(db,await session(req,db));if(!fpSimAccess(u))return json({error:"Simulatore non autorizzato"},403);
  const day=Number(new URL(req.url).searchParams.get("day"));if(!Number.isInteger(day)||day<1||day>21)return json({error:"Giornata non valida"},400);
@@ -714,6 +747,11 @@ async function fpSimApi(req,db){
  const ids=new Set(Object.values(input.owners).flatMap(p=>Object.values(p.order||{}).flat().map(String)));
  const direct=input.daily?.imports?.["g"+(day+11)+"ExcelDirect"];const acquiredTeams=new Set(direct?.teams||input.roster.filter(p=>Array.isArray(input.history.get(String(p.id)))).map(p=>p.team));let eventData={};await eventSchema(db);const er=await db.prepare("SELECT payload FROM fp_daily_events WHERE day=?").bind(day+11).first();if(er)eventData=JSON.parse(er.payload);for(const c of pendingPenaltyCases(input.daily)){if(c.day!==day+11)continue;for(const id of input.daily.penaltyReviews?.[c.key]||[]){const e=normalizePdfEvents(eventData[id]);e.penaltiesNotConceded=(e.penaltiesNotConceded||e.penaltiesSaved||0)+1;eventData[id]=e;}}const roster=input.roster.filter(p=>ids.has(String(p.id))).map(p=>{const id=String(p.id),match=fixtures.findIndex(f=>f.includes(p.team)),history=input.history.get(id),real=verified.has(match)||!!(direct&&direct.real!==false&&Array.isArray(history)&&fixtures[match]?.every(t=>acquiredTeams.has(t))),q=real?history:undefined,live=real?null:fpLivePlayer(input.daily,day+11,id,undefined);return {id,name:p.name,team:p.team,role:p.role,owner:p.owner,match,real,presence:q?.[0]??live?.presence??null,fv:Number.isFinite(q?.[2])?q[2]:live?.fv??null,known:Array.isArray(q),live:!!live,presenceLocked:!!live,updated:live?.updated??null,events:real?normalizePdfEvents(eventData[id]):live?.events??null};});
  if(roster.length!==ids.size||roster.some(p=>p.match<0))return json({error:"Rose o abbinamenti Serie A incompleti"},409);
+ if(body.action==="probability"){
+  const match=fpSimFantaFixtures[day-1]?.[body.match];
+  if(!match||!Number.isInteger(body.match))return json({error:"Incontro non valido"},400);
+  try{return json(fpProbabilityEstimate(day,input.owners,roster,match,body.params||{}));}catch(e){return json({error:"Probabilità non disponibili: "+e.message},400);}
+ }
  const pending=roster.filter(p=>!p.real),map={};
  for(const p of roster)if(p.real&&p.known)map[p.id]=input.history.get(p.id);
  const overrides=body.overrides||{};
