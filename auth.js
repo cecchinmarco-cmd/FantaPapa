@@ -726,6 +726,7 @@ function fpProbabilityEstimate(day,forms,roster,match,params={},profiles=new Map
  let seed=873291;const rnd=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
  const goal=clamp(params.goal,0,150,78),targetSide=params.side===1?1:0,target=Array.isArray(params.result)&&params.result.length===2&&params.result.every(x=>Number.isInteger(x)&&x>=0&&x<=20)?params.result:null;
  const byScore={},outcomes=[0,0,0],totals=[[],[]],routes=new Map();let reached=0,exact=0;
+ const objective=["win","draw","notlose"].includes(params.objective)?params.objective:null;
  for(let i=0;i<n;i++){
   const maps=teams.map(t=>Object.fromEntries(t.map(p=>{
    if(p.real)return [p.id,[p.presence,null,p.fv]];
@@ -743,16 +744,17 @@ function fpProbabilityEstimate(day,forms,roster,match,params={},profiles=new Map
   const points=owners.map((o,j)=>calculateSheetProgressCore(forms[o],maps[j]).finalTotal+(j===0&&day<=14?2:0)),g=points.map(fpGoals);
   points.forEach((v,j)=>totals[j].push(v));outcomes[g[0]>g[1]?0:g[0]===g[1]?1:2]++;
   const key=g.join("–");byScore[key]=(byScore[key]||0)+1;
-  if(points[targetSide]>=goal)reached++;
+  const diff=g[targetSide]-g[1-targetSide],hit=objective==="win"?diff>0:objective==="draw"?diff===0:objective==="notlose"?diff>=0:points[targetSide]>=goal;
+  if(hit)reached++;
   if(target&&g[0]===target[0]&&g[1]===target[1])exact++;
-  if(target?g[0]===target[0]&&g[1]===target[1]:points[targetSide]>=goal){
+  if(target?g[0]===target[0]&&g[1]===target[1]:hit){
    const list=teams.flatMap((t,j)=>t.filter(p=>!p.real).map(p=>({id:p.id,name:p.name,owner:p.owner,presence:maps[j][p.id][0],fv:maps[j][p.id][2]})));
    const key=list.map(p=>p.id+":"+p.presence).join("|");let route=routes.get(key);
    if(!route){route={count:0,example:list,points,goals:g};routes.set(key,route)}route.count++;
   }
  }
  const pct=x=>Math.round(x/n*1000)/10;
- return {samples:n,settings,outcomes:outcomes.map(pct),scores:Object.entries(byScore).sort((a,b)=>b[1]-a[1]).slice(0,12).map(([score,count])=>({score,pct:pct(count)})),totals:totals.map(t=>({min:Math.min(...t),max:Math.max(...t),mean:Math.round(t.reduce((a,b)=>a+b,0)/n*10)/10})),goal,targetSide,reached:pct(reached),target,exact:pct(exact),routes:[...routes.values()].sort((a,b)=>b.count-a.count).slice(0,5).map(r=>({...r,pct:pct(r.count)}))};
+ return {samples:n,pending,objective,settings,outcomes:outcomes.map(pct),scores:Object.entries(byScore).sort((a,b)=>b[1]-a[1]).slice(0,12).map(([score,count])=>({score,pct:pct(count)})),totals:totals.map(t=>({min:Math.min(...t),max:Math.max(...t),mean:Math.round(t.reduce((a,b)=>a+b,0)/n*10)/10})),goal,targetSide,reached:pct(reached),target,exact:pct(exact),routes:[...routes.values()].sort((a,b)=>b.count-a.count).slice(0,5).map(r=>({...r,pct:pct(r.count)}))};
 }
 async function fpSimApi(req,db){
  const u=await permissions(db,await session(req,db));if(!fpSimAccess(u))return json({error:"Simulatore non autorizzato"},403);
