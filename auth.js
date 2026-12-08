@@ -696,9 +696,30 @@ function fpSimulationAvailability(input,day,now=Date.now()){
  if(fpRealVotesComplete(input,day))return {enabled:false,reason:"Tutti i voti acquisiti"};
  return {enabled:true,reason:""};
 }
+// Historical profile: only rounds preceding the forecast, never the current round.
+function fpForecastProfiles(daily,day,roster){
+ const end=Math.min(day+10,completedStatsThrough(daily||{}));
+ const hist=new Map((daily?.players||[]).map(p=>[String(p.id),(p.history||[]).slice(0,end)]));
+ const valid=q=>Array.isArray(q)&&Number.isFinite(q[2]);
+ const pools=new Map();
+ for(const p of roster){const h=hist.get(String(p.id))||[];const a=pools.get(p.role)||[];a.push(...h.filter(valid).map(q=>q[2]));pools.set(p.role,a);}
+ return new Map(roster.map(p=>{
+  const h=(hist.get(String(p.id))||[]).filter(q=>Array.isArray(q)&&["T","S","-"].includes(q[0]));
+  const votes=h.filter(valid).map(q=>q[2]),pool=pools.get(p.role)||[];
+  const mean=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:6;
+  const weight=votes.length/(votes.length+8),base=mean(votes)*weight+mean(pool)*(1-weight);
+  const recent=votes.slice(-5),trend=recent.length>=3?(mean(recent)-mean(votes))*.2*weight:0;
+  const starts=h.filter(q=>q[0]==="T"),subs=h.filter(q=>q[0]==="S");
+  return [String(p.id),{n:votes.length,mean:base+trend,votes,pool,weight,
+   starter:(starts.length+3.5)/(h.length+5),
+   sub:(subs.length+1.5)/(h.length-starts.length+5),
+   starterVote:(starts.filter(valid).length+4.5)/(starts.length+5),
+   subVote:(subs.filter(valid).length+3)/(subs.length+5)}];
+ }));
+}
 // Probability estimates use the same completed-XI engine as manual simulation.
-function fpProbabilityEstimate(day,forms,roster,match,params={}){
- const owners=match.map(o=>o.toLowerCase()),teams=owners.map(o=>roster.filter(p=>p.owner===o)),n=1200;
+function fpProbabilityEstimate(day,forms,roster,match,params={},profiles=new Map()){
+ const owners=match.map(o=>o.toLowerCase()),teams=owners.map(o=>roster.filter(p=>p.owner===o)),pending=teams.flat().filter(p=>!p.real).length,n=pending===0?1:pending<=4?600:1200;
  if(owners.some(o=>!forms[o])||teams.some(t=>t.length!==25)||teams.some(t=>t.some(p=>p.real&&!p.known)))throw Error("Formazioni o voti acquisiti incompleti");
  const clamp=(v,lo,hi,d)=>Number.isFinite(v)?Math.max(lo,Math.min(hi,v)):d;
  const settings={starter:clamp(params.starter,0,100,70),sub:clamp(params.sub,0,100,65),mean:clamp(params.mean,3,10,6),spread:clamp(params.spread,.25,3,1.25)};
@@ -708,11 +729,15 @@ function fpProbabilityEstimate(day,forms,roster,match,params={}){
  for(let i=0;i<n;i++){
   const maps=teams.map(t=>Object.fromEntries(t.map(p=>{
    if(p.real)return [p.id,[p.presence,null,p.fv]];
-   const custom=params.players?.[p.id]||{},starter=clamp(custom.starter,0,100,settings.starter),sub=clamp(custom.sub,0,100,settings.sub);
+   const profile=profiles.get(p.id),custom=params.players?.[p.id]||{},starter=clamp(custom.starter,0,100,params.manual?settings.starter:100*(profile?.starter??.7)),sub=clamp(custom.sub,0,100,params.manual?settings.sub:100*(profile?.sub??.3));
    const presence=p.presenceLocked?p.presence:rnd()*100<starter?"T":rnd()*100<sub?"S":"-";
-   const mean=clamp(custom.mean,-5,20,p.live&&Number.isFinite(p.fv)?p.fv:settings.mean),spread=clamp(custom.spread,.25,3,settings.spread);
+   const mean=clamp(custom.mean,-50,50,p.live&&Number.isFinite(p.fv)?p.fv:params.manual?settings.mean:profile?.mean??6),spread=clamp(custom.spread,.25,3,settings.spread);
    const z=Math.sqrt(-2*Math.log(Math.max(1e-12,rnd())))*Math.cos(2*Math.PI*rnd());
-   const fv=presence==="-"?null:Math.round(Math.max(-5,Math.min(20,mean+spread*z))*2)/2;
+   const source=!params.manual&&!p.live&&profile&&rnd()<.9?(rnd()<profile.weight?profile.votes:profile.pool):null;
+   const sourceMean=source?.length?source.reduce((a,b)=>a+b,0)/source.length:0;
+   const value=source?.length?mean+source[Math.floor(rnd()*source.length)]-sourceMean:mean+spread*z;
+   const hasVote=p.live&&Number.isFinite(p.fv)||rnd()<(presence==="T"?profile?.starterVote??.9:profile?.subVote??.6);
+   const fv=presence==="-"||!hasVote?null:Math.round(value*2)/2;
    return [p.id,[presence,null,fv]];
   })));
   const points=owners.map((o,j)=>calculateSheetProgressCore(forms[o],maps[j]).finalTotal+(j===0&&day<=14?2:0)),g=points.map(fpGoals);
@@ -750,7 +775,7 @@ async function fpSimApi(req,db){
  if(body.action==="probability"){
   const match=fpSimFantaFixtures[day-1]?.[body.match];
   if(!match||!Number.isInteger(body.match))return json({error:"Incontro non valido"},400);
-  try{return json(fpProbabilityEstimate(day,input.owners,roster,match,body.params||{}));}catch(e){return json({error:"Probabilità non disponibili: "+e.message},400);}
+  try{return json(fpProbabilityEstimate(day,input.owners,roster,match,body.params||{},fpForecastProfiles(input.daily,day,input.roster)));}catch(e){return json({error:"Probabilità non disponibili: "+e.message},400);}
  }
  const pending=roster.filter(p=>!p.real),map={};
  for(const p of roster)if(p.real&&p.known)map[p.id]=input.history.get(p.id);
