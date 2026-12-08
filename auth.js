@@ -710,7 +710,7 @@ function fpForecastProfiles(daily,day,roster){
   const weight=votes.length/(votes.length+8),base=mean(votes)*weight+mean(pool)*(1-weight);
   const recent=votes.slice(-5),trend=recent.length>=3?(mean(recent)-mean(votes))*.2*weight:0;
   const starts=h.filter(q=>q[0]==="T"),subs=h.filter(q=>q[0]==="S");
-  return [String(p.id),{n:votes.length,mean:base+trend,votes,pool,weight,
+  return [String(p.id),{n:votes.length,mean:base+trend,votes,pool,weight,voteMean:mean(votes),poolMean:mean(pool),
    starter:(starts.length+3.5)/(h.length+5),
    sub:(subs.length+1.5)/(h.length-starts.length+5),
    starterVote:(starts.filter(valid).length+4.5)/(starts.length+5),
@@ -719,7 +719,7 @@ function fpForecastProfiles(daily,day,roster){
 }
 // Probability estimates use the same completed-XI engine as manual simulation.
 function fpProbabilityEstimate(day,forms,roster,match,params={},profiles=new Map()){
- const owners=match.map(o=>o.toLowerCase()),teams=owners.map(o=>roster.filter(p=>p.owner===o)),pending=teams.flat().filter(p=>!p.real).length,n=pending===0?1:pending<=4?600:1200;
+ const owners=match.map(o=>o.toLowerCase()),teams=owners.map(o=>roster.filter(p=>p.owner===o)),pending=teams.flat().filter(p=>!p.real).length,n=pending===0?1:params.preview?300:pending<=4?600:1200;
  if(owners.some(o=>!forms[o])||teams.some(t=>t.length!==25)||teams.some(t=>t.some(p=>p.real&&!p.known)))throw Error("Formazioni o voti acquisiti incompleti");
  const clamp=(v,lo,hi,d)=>Number.isFinite(v)?Math.max(lo,Math.min(hi,v)):d;
  const settings={starter:clamp(params.starter,0,100,70),sub:clamp(params.sub,0,100,65),mean:clamp(params.mean,3,10,6),spread:clamp(params.spread,.25,3,1.25)};
@@ -735,7 +735,7 @@ function fpProbabilityEstimate(day,forms,roster,match,params={},profiles=new Map
    const mean=clamp(custom.mean,-50,50,p.live&&Number.isFinite(p.fv)?p.fv:params.manual?settings.mean:profile?.mean??6),spread=clamp(custom.spread,.25,3,settings.spread);
    const z=Math.sqrt(-2*Math.log(Math.max(1e-12,rnd())))*Math.cos(2*Math.PI*rnd());
    const source=!params.manual&&!p.live&&profile&&rnd()<.9?(rnd()<profile.weight?profile.votes:profile.pool):null;
-   const sourceMean=source?.length?source.reduce((a,b)=>a+b,0)/source.length:0;
+   const sourceMean=source?.length?(source===profile?.votes?profile.voteMean:profile.poolMean):0;
    const value=source?.length?mean+source[Math.floor(rnd()*source.length)]-sourceMean:mean+spread*z;
    const hasVote=p.live&&Number.isFinite(p.fv)||rnd()<(presence==="T"?profile?.starterVote??.9:profile?.subVote??.6);
    const fv=presence==="-"||!hasVote?null:Math.round(value*2)/2;
@@ -747,7 +747,7 @@ function fpProbabilityEstimate(day,forms,roster,match,params={},profiles=new Map
   const diff=g[targetSide]-g[1-targetSide],hit=objective==="win"?diff>0:objective==="draw"?diff===0:objective==="notlose"?diff>=0:points[targetSide]>=goal;
   if(hit)reached++;
   if(target&&g[0]===target[0]&&g[1]===target[1])exact++;
-  if(target?g[0]===target[0]&&g[1]===target[1]:hit){
+  if(!params.preview&&(target?g[0]===target[0]&&g[1]===target[1]:hit)){
    const list=teams.flatMap((t,j)=>t.filter(p=>!p.real).map(p=>({id:p.id,name:p.name,owner:p.owner,presence:maps[j][p.id][0],fv:maps[j][p.id][2]})));
    const key=list.map(p=>p.id+":"+p.presence).join("|");let route=routes.get(key);
    if(!route){route={count:0,example:list,points,goals:g};routes.set(key,route)}route.count++;
@@ -800,7 +800,7 @@ async function fpRoundCycle(req,env){
  }
  const key=JSON.stringify([day,roster.map(p=>[p.id,p.owner,p.role,p.name,profiles.get(p.id)]).map(([id,o,r,n,p])=>[id,o,r,n,p.n,p.mean,p.starter,p.sub,p.votes])]);
  let result=fpForecastCache.get(key);
- if(!result){try{result=fpSimFantaFixtures[day-1].map(match=>{const v=fpProbabilityEstimate(day,forms,roster,match,{objective:"win"},profiles);return {match,outcomes:v.outcomes,scores:v.scores,totals:v.totals,players:match.map(n=>roster.filter(p=>p.owner===n.toLowerCase()).map(p=>({name:p.name,role:p.role,mean:Math.round(profiles.get(p.id).mean*10)/10,n:profiles.get(p.id).n})))};});}catch(e){return json({error:"Dati pronostico incompleti"},409);}fpForecastCache.clear();fpForecastCache.set(key,result);}
+ if(!result){try{result=fpSimFantaFixtures[day-1].map(match=>{const v=fpProbabilityEstimate(day,forms,roster,match,{objective:"win",preview:true},profiles);return {match,outcomes:v.outcomes,scores:v.scores,totals:v.totals,players:match.map(n=>roster.filter(p=>p.owner===n.toLowerCase()).map(p=>({name:p.name,role:p.role,mean:Math.round(profiles.get(p.id).mean*10)/10,n:profiles.get(p.id).n})))};});}catch(e){console.error("Pronostico",e);return json({error:"Pronostico non disponibile: "+e.message},409);}fpForecastCache.clear();fpForecastCache.set(key,result);}
  return json({day,phase:"forecast",kickoff,matches:result});
 }
 async function fpSimApi(req,db,env){
@@ -1017,7 +1017,7 @@ async function fpEditorialPlan(db){
  Object.assign(w,{opens:Math.min(w.opens,p),closes,prepare:closes,release,extraordinary:{previousDay:day,nextDay:day+1,validatedAt:p,gapHours:gap/hour,urgent:gap<12*hour}});
  // One canonical press window, under the upcoming day; old submissions remain archived.
  (windows[day]??={}).post={opens:p,closes,prepare:closes,release,mergedInto:day+1};
- }else{const shortened=gap>=36*hour&&gap<=48*hour;const target=p+(shortened?8:12)*hour,release=fpDaylightRelease(target+2*hour,k>p?k-hour:Infinity),close=Math.max(target,release-2*hour);(windows[day]??={}).post={opens:p,closes:close,prepare:close,release};}
+ }else{const shortened=gap>=36*hour&&gap<=48*hour;const target=Math.ceil((p+(shortened?8:12)*hour)/hour)*hour;let release=fpDaylightRelease(target+2*hour,k>p?k-hour:Infinity),close=Math.max(target,release-2*hour);if(day===3&&p<Date.parse("2026-12-09T06:00:00+01:00")&&!post.has(day)){close=Date.parse("2026-12-09T06:00:00+01:00");release=Date.parse("2026-12-09T12:00:00+01:00");}(windows[day]??={}).post={opens:p,closes:close,prepare:close,release};}
  }
  return windows;
 }
