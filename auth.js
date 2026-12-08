@@ -128,7 +128,7 @@ async function fpScoutApi(req,db){
 async function voteExcelApi(req,db){
  const u=await permissions(db,await session(req,db));if(u?.level!==3||req.method!=="POST"||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Accesso riservato"},403);
  const raw=await req.text();if(raw.length>350000)return json({error:"File troppo grande"},413);let b;try{b=JSON.parse(raw)}catch{return json({error:"Dati non validi"},400)}
- const day=b.day,rows=b.rows;if(!Number.isInteger(day)||day<12||day>32||!Array.isArray(rows)||rows.length<100||rows.length>1000)return json({error:"Giornata o file non validi"},400);
+ const day=b.day,rows=b.rows,live=b.live===true;if(live&&b.complete===true)return json({error:"Una rilevazione in diretta non può essere definitiva"},400);if(!Number.isInteger(day)||day<12||day>32||!Array.isArray(rows)||rows.length<100||rows.length>1000)return json({error:"Giornata o file non validi"},400);
  const ids=new Set();for(const z of rows){if(!Number.isSafeInteger(z.id)||ids.has(z.id)||typeof z.first!=="string"||typeof z.last!=="string"||z.first.length>100||z.last.length>100||!["P","D","C","A"].includes(z.role)||!/^[A-Z]{2,4}$/.test(z.team)||!["T","S","-"].includes(z.p)||!(z.v===null||Number.isFinite(z.v)&&z.v>0&&z.v<=10)||!Array.isArray(z.events)||z.events.length!==9||!z.events.every(x=>Number.isInteger(x)&&x>=0&&x<=20))return json({error:"Riga Excel non valida: "+String(z.last)},400);ids.add(z.id);z.name=g13Name(z.first+" "+z.last);z.last=g13Name(z.last);}
  const teams=[...new Set(rows.filter(z=>z.p!=="-").map(z=>z.team))].sort();if(!teams.length)return json({error:"Nessuna squadra con presenze"},400);
  const [r,d,closed]=await Promise.all([db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first(),db.prepare("SELECT payload FROM fp_daily_stats WHERE id=1").first(),db.prepare("SELECT COUNT(*) AS n FROM fp_results WHERE day=? AND confirmed=1").bind(day-11).first()]);if(!r||!d)return json({error:"Importare prima rose e storico voti"},409);if(closed?.n)return json({error:"Giornata già convalidata: importazione bloccata"},409);
@@ -137,11 +137,22 @@ async function voteExcelApi(req,db){
  for(const p of next.players){const r=rosters.get(String(p.id));if(!r||!Array.isArray(p.history))return json({error:"Storico non coerente"},409);const name=g13Name(r.name),exact=rows.filter(z=>z.name===name),surname=rows.filter(z=>z.last===name&&z.team===r.team),id=rows.filter(z=>String(z.id)===String(r.id)&&z.role===r.role&&(z.name===name||z.last===name)),c=id.length?id:exact.length?exact:surname;if(c.length!==1){if(teams.includes(r.team)){(c.length>1?ambiguous:unmatched).push(r.name)}continue;}const z=c[0];if(!teams.includes(z.team))continue;if(mapped.has(z.id))return json({error:"Abbinamento doppio: "+r.name},409);mapped.set(z.id,String(p.id));matched.push({p,r,z});}
  if(!matched.length)return json({error:"Nessun giocatore abbinato"},409);
  const missTeams=[...new Set(rows.filter(z=>z.events[5]>0).map(z=>z.team))];let fixtures=[];if(missTeams.length){const input=b.opponents||{};for(const t of missTeams){const expected=(fpSimSerieFixtures[day-12]||[]).find(pair=>pair.includes(t))?.find(x=>x!==t);const opp=String(input[t]||"").toUpperCase();if(!expected||!teams.includes(expected))return json({error:"Avversaria non identificabile dal calendario: "+t},409);if(opp!==expected)return json({needsOpponents:missTeams,teams,expectedOpponents:Object.fromEntries(missTeams.map(team=>[team,(fpSimSerieFixtures[day-12]||[]).find(pair=>pair.includes(team))?.find(x=>x!==team)])),error:"Confermare le avversarie dal calendario"},422);if(!fixtures.some(f=>f.includes(t)&&f.includes(opp)))fixtures.push([t,opp]);}if(new Set(fixtures.flat()).size!==fixtures.length*2)return json({error:"Abbinamenti partite incoerenti"},400);}
- const penalties=penaltyCredits(rows,fixtures,current.penaltyTimelines?.[day]||[]),unresolved=penalties.unresolved.map(x=>({...x,keepers:x.keepers.map(id=>mapped.get(Number(id))||String(id))}));if(unresolved.some(x=>x.keepers.length<2))return json({error:"Portiere del rigore non identificato: verificare la partita"},409);
- const key="g"+day+"ExcelDirect";if(Object.keys(current.penaltyReviews||{}).some(k=>k.startsWith(day+":")))return json({error:"Esiste una conferma manuale rigori: aggiornamento bloccato per non alterarla"},409);
+ const penalties=penaltyCredits(rows,fixtures,current.penaltyTimelines?.[day]||[]),unresolved=penalties.unresolved.map(x=>({...x,keepers:x.keepers.map(id=>mapped.get(Number(id))||String(id))}));if(!live&&unresolved.some(x=>x.keepers.length<2))return json({error:"Portiere del rigore non identificato: verificare la partita"},409);
+ const key="g"+day+"ExcelDirect";if(!live&&Object.keys(current.penaltyReviews||{}).some(k=>k.startsWith(day+":")))return json({error:"Esiste una conferma manuale rigori: aggiornamento bloccato per non alterarla"},409);
  const eventMap={};for(const p of next.players){while(p.history.length<day)p.history.push(null);p.history[day-1]=null;eventMap[String(p.id)]=Object.fromEntries(pdfEventFields.map(k=>[k,0]));}for(const {p,r,z} of matched){while(p.history.length<day)p.history.push(null);const [g,a,y,red,og,miss,clean,against,saved]=z.events,extra=penalties.awards.get(String(z.id))||0,fv=z.v===null?null:z.v+3*g+a-.5*y-red-og-3*miss+(z.role==="P"?-against+3*(saved+extra):0);p.history[day-1]=[z.p,z.v,fv];eventMap[String(p.id)]={goals:g,assists:a,conceded:against,yellowCards:y,redCards:red,ownGoals:og,penaltiesMissed:miss,penaltiesSaved:saved,penaltiesNotConceded:saved+extra};}
  for(const p of next.players)while(p.history.length<day)p.history.push(null);
- next.through=day;const complete=b.complete===true;if(complete&&(teams.length!==20||matched.length!==base.players.length||unresolved.length))return json({error:"Giornata non completabile: servono 20 squadre, tutti i giocatori abbinati e nessun rigore da verificare"},409);next.completedThrough=complete?day:completedStatsThrough(current);
+ // Live snapshots are deliberately separate from official history, events, verification and scouting.
+ if(live){
+  const result={day,teams,matched:matched.length,unmatched,ambiguous,unresolved,complete:false,verifiedMatches:0,live:true};
+  if(b.preview!==false)return json({...result,preview:true});
+  const stamp=Date.now(),previous=current.liveVotes?.[day],latest={...(previous?.players||{})};
+  for(const {p,r,z} of matched)if(r.team===z.team&&["T","S"].includes(z.p))latest[String(p.id)]={presence:z.p,fv:p.history[day-1]?.[2]??null,events:eventMap[String(p.id)],updated:stamp};
+  const saved={...current,liveVotes:{...(current.liveVotes||{}),[day]:{updated:stamp,players:latest}}},payload=JSON.stringify(saved);
+  const writes=await db.batch([db.prepare("UPDATE fp_daily_stats SET payload=?,updated=? WHERE id=1 AND payload=?").bind(payload,stamp,d.payload),db.prepare("INSERT INTO fp_audit(actor,action,detail,created) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM fp_daily_stats WHERE id=1 AND payload=?)").bind(u.username,"excel_live_snapshot",JSON.stringify(result),stamp,payload)]);
+  if(!writes[0].meta?.changes)return json({error:"Dati modificati nel frattempo: ripetere l’anteprima"},409);
+  return json({...result,ok:true,updated:stamp});
+ }
+ next.through=day;const complete=b.complete===true;if(complete&&(teams.length!==20||matched.length!==base.players.length||unresolved.length))return json({error:"Giornata non completabile: servono 20 squadre, tutti i giocatori abbinati e nessun rigore da verificare"},409);next.completedThrough=complete?day:completedStatsThrough(current);if(complete&&next.liveVotes)delete next.liveVotes[day];
  next.imports={...(next.imports||{})};for(const [k,v] of Object.entries(next.imports))if(Number(v.day||k.match(/^g(\d+)/i)?.[1])===day&&k!==key)next.imports[k]={...v,unresolvedPenalties:[]};next.imports[key]={day,source:"players_stats-Excel",matched:Object.entries(eventMap).map(([id,events])=>({id,events})),unmatched,ambiguous,unresolvedPenalties:unresolved,partial:!complete,real:b.real!==false||complete,teams};
  const verifiedMatches=[];if(b.real!==false||complete){const matchedIds=new Set(matched.filter(({r,z})=>r.team===z.team).map(({r})=>String(r.id)));for(const [i,pair] of (fpSimSerieFixtures[day-12]||[]).entries()){const list=base.players.filter(p=>pair.includes(p.team));if(pair.every(t=>teams.includes(t))&&list.length&&list.every(p=>matchedIds.has(String(p.id))))verifiedMatches.push(i);}}
  const result={day,teams,matched:matched.length,unmatched,ambiguous,unresolved,complete,verifiedMatches:verifiedMatches.length};if(b.preview!==false)return json({...result,preview:true});
@@ -552,6 +563,24 @@ async function penaltyReviewApi(req,db){
  const result=await db.prepare("UPDATE fp_daily_stats SET payload=?,updated=? WHERE id=1 AND payload=?").bind(JSON.stringify(d),Date.now(),row.payload).run();if(!result.meta?.changes)return json({error:"Dati aggiornati nel frattempo: riprovare"},409);
  return json({ok:true});
 }
+// Provisional rows cannot become official merely because a real match has begun.
+function fpLivePlayer(daily,serieDay,id,official){
+ if(Array.isArray(official)||completedStatsThrough(daily)>=serieDay)return null;
+ const x=daily?.liveVotes?.[serieDay]?.players?.[String(id)];
+ if(!x||!["T","S"].includes(x.presence))return null;
+ return x;
+}
+function fpLiveProjection(p,votes,daily,serieDay){
+ const livePlayers={},snapshot={};
+ for(const id of Object.values(p.order||{}).flat().map(String)){
+  const real=votes[id],x=fpLivePlayer(daily,serieDay,id,real);
+  if(x)livePlayers[id]=x;
+  snapshot[id]=Array.isArray(real)?real:x?[x.presence,null,x.fv]:["-",null,null];
+ }
+ if(!Object.keys(livePlayers).length)return null;
+ const q=calculateSheetProgressCore(p,snapshot);
+ return {players:livePlayers,total:q.finalTotal,ids:q.finalIds||[],module:q.module??null,updated:Math.max(...Object.values(livePlayers).map(x=>x.updated||0))};
+}
 async function formationProgressApi(req,db){
  const u=await permissions(db,await session(req,db));if(!u||!u.views.includes("calendario")||req.method!=="GET")return json({error:"Non autorizzato"},403);
  const day=Number(new URL(req.url).searchParams.get("day"));if(!Number.isInteger(day)||day<1||day>21)return json({error:"Giornata non valida"},400);
@@ -567,7 +596,7 @@ async function formationProgressApi(req,db){
  if(day+11===13&&daily&&!daily.imports?.g13ExcelDirect){const rr=await db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first();if(rr)matchEvents=g13PdfEvents(JSON.parse(rr.payload),daily);for(const imp of Object.values(daily.imports||{})){if(!Array.isArray(imp?.matched)||!String(imp.source||"").startsWith("players_stats-"))continue;for(const m of imp.matched){if(m.events&&(matchEvents[String(m.id)]===undefined||imp.source==="players_stats-2(2).xlsx"))matchEvents[String(m.id)]=normalizePdfEvents(m.events)}}}
  try{await eventSchema(db);const er=await db.prepare("SELECT payload FROM fp_daily_events WHERE day=?").bind(day+11).first();if(er){for(const [id,e] of Object.entries(JSON.parse(er.payload)))matchEvents[id]={...matchEvents[id],...normalizePdfEvents(e)}}}catch{}
  for(const c of pendingPenaltyCases(daily)){if(c.day!==day+11)continue;for(const id of daily?.penaltyReviews?.[c.key]||[]){const e=matchEvents[id]||{};e.penaltiesNotConceded=(e.penaltiesNotConceded||e.penaltiesSaved||0)+1;matchEvents[id]=e;}}
- for(const x of forms.results){if(!daily||daily.through<day+11){progress[x.owner]=empty;continue}const p=JSON.parse(x.payload),votes=Object.fromEntries(Object.values(p.order||{}).flat().map(id=>[String(id),map.get(String(id))]));progress[x.owner]={...calculateSheetProgress(p,votes),events:Object.fromEntries(Object.keys(votes).filter(id=>Array.isArray(votes[id])&&matchEvents[id]!=null).map(id=>[id,matchEvents[id]]))}}
+ for(const x of forms.results){if(!daily){progress[x.owner]=empty;continue}const p=JSON.parse(x.payload),votes=Object.fromEntries(Object.values(p.order||{}).flat().map(id=>[String(id),map.get(String(id))]));progress[x.owner]={...calculateSheetProgress(p,votes),live:fpLiveProjection(p,votes,daily,day+11),events:Object.fromEntries(Object.keys(votes).filter(id=>Array.isArray(votes[id])&&matchEvents[id]!=null).map(id=>[id,matchEvents[id]]))}}
  return json({progress,provisional:true});
 }
 async function xiProgressApi(req,db){
@@ -683,14 +712,14 @@ async function fpSimApi(req,db){
  if(body.action==="verify")return json({error:"I dati acquisiti si modificano solo attraverso il caricamento file"},403);
 
  const ids=new Set(Object.values(input.owners).flatMap(p=>Object.values(p.order||{}).flat().map(String)));
- const direct=input.daily?.imports?.["g"+(day+11)+"ExcelDirect"];const acquiredTeams=new Set(direct?.teams||input.roster.filter(p=>Array.isArray(input.history.get(String(p.id)))).map(p=>p.team));let eventData={};await eventSchema(db);const er=await db.prepare("SELECT payload FROM fp_daily_events WHERE day=?").bind(day+11).first();if(er)eventData=JSON.parse(er.payload);for(const c of pendingPenaltyCases(input.daily)){if(c.day!==day+11)continue;for(const id of input.daily.penaltyReviews?.[c.key]||[]){const e=normalizePdfEvents(eventData[id]);e.penaltiesNotConceded=(e.penaltiesNotConceded||e.penaltiesSaved||0)+1;eventData[id]=e;}}const roster=input.roster.filter(p=>ids.has(String(p.id))).map(p=>{const id=String(p.id),match=fixtures.findIndex(f=>f.includes(p.team)),history=input.history.get(id),real=verified.has(match)||!!(direct&&direct.real!==false&&Array.isArray(history)&&fixtures[match]?.every(t=>acquiredTeams.has(t))),q=real?history:undefined;return {id,name:p.name,team:p.team,role:p.role,owner:p.owner,match,real,presence:q?.[0]??null,fv:Number.isFinite(q?.[2])?q[2]:null,known:Array.isArray(q),events:real?normalizePdfEvents(eventData[id]):null};});
+ const direct=input.daily?.imports?.["g"+(day+11)+"ExcelDirect"];const acquiredTeams=new Set(direct?.teams||input.roster.filter(p=>Array.isArray(input.history.get(String(p.id)))).map(p=>p.team));let eventData={};await eventSchema(db);const er=await db.prepare("SELECT payload FROM fp_daily_events WHERE day=?").bind(day+11).first();if(er)eventData=JSON.parse(er.payload);for(const c of pendingPenaltyCases(input.daily)){if(c.day!==day+11)continue;for(const id of input.daily.penaltyReviews?.[c.key]||[]){const e=normalizePdfEvents(eventData[id]);e.penaltiesNotConceded=(e.penaltiesNotConceded||e.penaltiesSaved||0)+1;eventData[id]=e;}}const roster=input.roster.filter(p=>ids.has(String(p.id))).map(p=>{const id=String(p.id),match=fixtures.findIndex(f=>f.includes(p.team)),history=input.history.get(id),real=verified.has(match)||!!(direct&&direct.real!==false&&Array.isArray(history)&&fixtures[match]?.every(t=>acquiredTeams.has(t))),q=real?history:undefined,live=real?null:fpLivePlayer(input.daily,day+11,id,undefined);return {id,name:p.name,team:p.team,role:p.role,owner:p.owner,match,real,presence:q?.[0]??live?.presence??null,fv:Number.isFinite(q?.[2])?q[2]:live?.fv??null,known:Array.isArray(q),live:!!live,presenceLocked:!!live,updated:live?.updated??null,events:real?normalizePdfEvents(eventData[id]):live?.events??null};});
  if(roster.length!==ids.size||roster.some(p=>p.match<0))return json({error:"Rose o abbinamenti Serie A incompleti"},409);
  const pending=roster.filter(p=>!p.real),map={};
  for(const p of roster)if(p.real&&p.known)map[p.id]=input.history.get(p.id);
  const overrides=body.overrides||{};
  if(typeof overrides!=="object"||Array.isArray(overrides)||Object.keys(overrides).length>200)return json({error:"Simulazione non valida"},400);
  const pendingIds=new Set(pending.map(p=>p.id));for(const [id,q] of Object.entries(overrides)){if(!pendingIds.has(id))continue;if(!Array.isArray(q)||!["T","S","-"].includes(q[0])||!(q[1]===null||Number.isFinite(q[1])&&Math.abs(q[1])<=100))return json({error:"Fantavoto simulato non valido"},400);}
- for(const p of pending){const q=overrides[p.id]||["T",6];map[p.id]=[q[0],null,q[0]==="-"?null:q[1]];}
+ for(const p of pending){const q=overrides[p.id]||[p.presenceLocked?p.presence:"T",p.live&&Number.isFinite(p.fv)?p.fv:6],presence=p.presenceLocked?p.presence:q[0];map[p.id]=[presence,null,presence==="-"?null:q[1]];}
  const progress=fpRoundProgress(input,day,map);
  return json({day,admin:u.level===3,players:roster,formations:input.owners,fixtures:fixtures.map((teams,i)=>({teams,verified:verified.has(i)})),progress,rows:fpProject(day,progress),simulation:true,complete});
 }
