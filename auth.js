@@ -756,6 +756,47 @@ function fpProbabilityEstimate(day,forms,roster,match,params={},profiles=new Map
  const pct=x=>Math.round(x/n*1000)/10;
  return {samples:n,pending,objective,settings,outcomes:outcomes.map(pct),scores:Object.entries(byScore).sort((a,b)=>b[1]-a[1]).slice(0,12).map(([score,count])=>({score,pct:pct(count)})),totals:totals.map(t=>({min:Math.min(...t),max:Math.max(...t),mean:Math.round(t.reduce((a,b)=>a+b,0)/n*10)/10})),goal,targetSide,reached:pct(reached),target,exact:pct(exact),routes:[...routes.values()].sort((a,b)=>b.count-a.count).slice(0,5).map(r=>({...r,pct:pct(r.count)}))};
 }
+// Public-roster preview: never read or reveal submitted formation choices.
+const fpForecastCache=new Map();
+async function fpRoundCycle(req,env){
+ const db=env.DB,u=await permissions(db,await session(req,db));if(!u||!u.views.includes("calendario"))return json({error:"Non autorizzato"},403);
+ if(req.method!=="GET")return json({error:"Metodo non consentito"},405);
+ const confirmed=await db.prepare("SELECT day FROM fp_results WHERE confirmed=1 GROUP BY day HAVING COUNT(*)=4").all();
+ const done=new Set(confirmed.results.map(r=>r.day)),day=Array.from({length:21},(_,i)=>i+1).find(d=>!done.has(d));
+ if(!day)return json({phase:"closed"});
+ const input=await fpRoundInputs(db,day),kickoff=input.deadline?.kickoff,now=Date.now();
+ if(!Number.isFinite(kickoff))return json({day,phase:"unknown"});
+ if(now>=kickoff){
+  if(fpRealVotesComplete(input,day))return json({day,phase:"technical"});
+  let source="unavailable",finished=false;
+  if(env.API_FOOTBALL_KEY){
+   try{
+    await db.prepare("CREATE TABLE IF NOT EXISTS fp_round_end_cache(day INTEGER PRIMARY KEY,checked INTEGER NOT NULL,finished INTEGER NOT NULL)").run();
+    const cached=await db.prepare("SELECT checked,finished FROM fp_round_end_cache WHERE day=?").bind(day).first();
+    if(cached?.finished||cached&&now-cached.checked<300000){finished=!!cached.finished;source="fixtures";}
+    else{
+     const url=new URL("https://v3.football.api-sports.io/fixtures");for(const [k,v] of Object.entries({league:135,season:2026,round:"Regular Season - "+(day+11)}))url.searchParams.set(k,v);
+     const res=await fetch(url,{headers:{"x-apisports-key":env.API_FOOTBALL_KEY},signal:AbortSignal.timeout(8000)}),j=await res.json(),f=j.response;
+     if(!res.ok||Object.keys(j.errors||{}).length||!Array.isArray(f)||f.length!==10||new Set(f.map(x=>x.fixture?.id)).size!==10||!f.some(x=>Math.abs(Date.parse(x.fixture.date)-kickoff)<7200000))throw Error("Calendario non verificato");
+     finished=f.every(x=>["FT","AET","PEN","AWD","WO"].includes(x.fixture?.status?.short));source="fixtures";
+     await db.prepare("INSERT INTO fp_round_end_cache VALUES (?,?,?) ON CONFLICT(day) DO UPDATE SET checked=excluded.checked,finished=excluded.finished").bind(day,now,+finished).run();
+    }
+   }catch{}
+  }
+  return json({day,phase:finished?"technical":"live",source});
+ }
+ if(new URL(req.url).searchParams.get("detail")!=="1")return json({day,phase:"forecast",kickoff});
+ if(!fpSimAccess(u))return json({error:"Pronostico non autorizzato"},403);
+ const roster=input.roster.map(p=>({...p,id:String(p.id),real:false,known:false})),profiles=fpForecastProfiles(input.daily,day,roster),forms={};
+ for(const owner of fpSimFantaFixtures[day-1].flat().map(x=>x.toLowerCase())){
+  const order={};for(const role of ["P","D","C","A"])order[role]=roster.filter(p=>p.owner===owner&&p.role===role).sort((a,b)=>{const x=profiles.get(a.id),y=profiles.get(b.id);return (y.mean*y.starter)-(x.mean*x.starter)||a.id.localeCompare(b.id)}).map(p=>p.id);
+  forms[owner]={order,modules:["3-4-3","4-3-3","4-4-2","3-5-2","5-3-2","4-5-1","5-4-1"],exceptions:[],departments:{},pairs:[]};
+ }
+ const key=JSON.stringify([day,roster.map(p=>[p.id,p.owner,p.role,p.name,profiles.get(p.id)]).map(([id,o,r,n,p])=>[id,o,r,n,p.n,p.mean,p.starter,p.sub,p.votes])]);
+ let result=fpForecastCache.get(key);
+ if(!result){try{result=fpSimFantaFixtures[day-1].map(match=>{const v=fpProbabilityEstimate(day,forms,roster,match,{objective:"win"},profiles);return {match,outcomes:v.outcomes,scores:v.scores,totals:v.totals,players:match.map(n=>roster.filter(p=>p.owner===n.toLowerCase()).map(p=>({name:p.name,role:p.role,mean:Math.round(profiles.get(p.id).mean*10)/10,n:profiles.get(p.id).n})))};});}catch(e){return json({error:"Dati pronostico incompleti"},409);}fpForecastCache.clear();fpForecastCache.set(key,result);}
+ return json({day,phase:"forecast",kickoff,matches:result});
+}
 async function fpSimApi(req,db){
  const u=await permissions(db,await session(req,db));if(!fpSimAccess(u))return json({error:"Simulatore non autorizzato"},403);
  const day=Number(new URL(req.url).searchParams.get("day"));if(!Number.isInteger(day)||day<1||day>21)return json({error:"Giornata non valida"},400);
@@ -1305,6 +1346,7 @@ if(path==='/api/auth/results')return await resultsApi(req,db);
 if(path==='/api/auth/archive-day')return await archiveApi(req,db);
 if(path==='/api/auth/xi-progress')return await xiProgressApi(req,db);
 if(path==='/api/auth/penalty-review')return await penaltyReviewApi(req,db);
+if(path==='/api/auth/round-cycle')return await fpRoundCycle(req,env);
 if(path==='/api/auth/simulation')return await fpSimApi(req,db);
 if(path==='/api/auth/validation-preview')return await fpValidationApi(req,db);
 if(path==='/api/auth/formation-progress')return await formationProgressApi(req,db);
