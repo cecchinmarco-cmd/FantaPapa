@@ -758,16 +758,8 @@ function fpProbabilityEstimate(day,forms,roster,match,params={},profiles=new Map
 }
 // Public-roster preview: never read or reveal submitted formation choices.
 const fpForecastCache=new Map();
-async function fpRoundCycle(req,env){
- const db=env.DB,u=await permissions(db,await session(req,db));if(!u||!u.views.includes("calendario"))return json({error:"Non autorizzato"},403);
- if(req.method!=="GET")return json({error:"Metodo non consentito"},405);
- const confirmed=await db.prepare("SELECT day FROM fp_results WHERE confirmed=1 GROUP BY day HAVING COUNT(*)=4").all();
- const done=new Set(confirmed.results.map(r=>r.day)),day=Array.from({length:21},(_,i)=>i+1).find(d=>!done.has(d));
- if(!day)return json({phase:"closed"});
- const input=await fpRoundInputs(db,day),kickoff=input.deadline?.kickoff,now=Date.now();
- if(!Number.isFinite(kickoff))return json({day,phase:"unknown"});
- if(now>=kickoff){
-  if(fpRealVotesComplete(input,day))return json({day,phase:"technical"});
+async function fpRoundFinished(env,day,kickoff,now=Date.now()){
+ const db=env.DB;
   let source="unavailable",finished=false;
   if(env.API_FOOTBALL_KEY){
    try{
@@ -783,6 +775,20 @@ async function fpRoundCycle(req,env){
     }
    }catch{}
   }
+
+ return {finished,source};
+}
+async function fpRoundCycle(req,env){
+ const db=env.DB,u=await permissions(db,await session(req,db));if(!u||!u.views.includes("calendario"))return json({error:"Non autorizzato"},403);
+ if(req.method!=="GET")return json({error:"Metodo non consentito"},405);
+ const confirmed=await db.prepare("SELECT day FROM fp_results WHERE confirmed=1 GROUP BY day HAVING COUNT(*)=4").all();
+ const done=new Set(confirmed.results.map(r=>r.day)),day=Array.from({length:21},(_,i)=>i+1).find(d=>!done.has(d));
+ if(!day)return json({phase:"closed"});
+ const input=await fpRoundInputs(db,day),kickoff=input.deadline?.kickoff,now=Date.now();
+ if(!Number.isFinite(kickoff))return json({day,phase:"unknown"});
+ if(now>=kickoff){
+  if(fpRealVotesComplete(input,day))return json({day,phase:"technical"});
+  const {finished,source}=await fpRoundFinished(env,day,kickoff,now);
   return json({day,phase:finished?"technical":"live",source});
  }
  if(new URL(req.url).searchParams.get("detail")!=="1")return json({day,phase:"forecast",kickoff});
@@ -797,11 +803,12 @@ async function fpRoundCycle(req,env){
  if(!result){try{result=fpSimFantaFixtures[day-1].map(match=>{const v=fpProbabilityEstimate(day,forms,roster,match,{objective:"win"},profiles);return {match,outcomes:v.outcomes,scores:v.scores,totals:v.totals,players:match.map(n=>roster.filter(p=>p.owner===n.toLowerCase()).map(p=>({name:p.name,role:p.role,mean:Math.round(profiles.get(p.id).mean*10)/10,n:profiles.get(p.id).n})))};});}catch(e){return json({error:"Dati pronostico incompleti"},409);}fpForecastCache.clear();fpForecastCache.set(key,result);}
  return json({day,phase:"forecast",kickoff,matches:result});
 }
-async function fpSimApi(req,db){
+async function fpSimApi(req,db,env){
  const u=await permissions(db,await session(req,db));if(!fpSimAccess(u))return json({error:"Simulatore non autorizzato"},403);
  const day=Number(new URL(req.url).searchParams.get("day"));if(!Number.isInteger(day)||day<1||day>21)return json({error:"Giornata non valida"},400);
  const input=await fpRoundInputs(db,day);
- const availability=fpSimulationAvailability(input,day);
+ let availability=fpSimulationAvailability(input,day);
+ if(availability.enabled&&env&&(await fpRoundFinished(env,day,input.deadline.kickoff)).finished)availability={enabled:false,reason:"In attesa di convalida"};
  if(req.method==="GET"&&new URL(req.url).searchParams.get("status")==="1")return json(availability);
  if(!availability.enabled)return json({error:availability.reason,simulationClosed:true},409);
  await fpVerifiedSchema(db);
@@ -1347,7 +1354,7 @@ if(path==='/api/auth/archive-day')return await archiveApi(req,db);
 if(path==='/api/auth/xi-progress')return await xiProgressApi(req,db);
 if(path==='/api/auth/penalty-review')return await penaltyReviewApi(req,db);
 if(path==='/api/auth/round-cycle')return await fpRoundCycle(req,env);
-if(path==='/api/auth/simulation')return await fpSimApi(req,db);
+if(path==='/api/auth/simulation')return await fpSimApi(req,db,env);
 if(path==='/api/auth/validation-preview')return await fpValidationApi(req,db);
 if(path==='/api/auth/formation-progress')return await formationProgressApi(req,db);
 if(path.startsWith('/api/auth/formation'))return await formationApi(req,db,path);
