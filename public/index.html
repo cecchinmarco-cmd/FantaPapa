@@ -108,7 +108,14 @@ body:not(.fpVintageHome) .homeCards .homeTile:not(.lockedTile){background:var(--
 #fpHomeDashboard .homeTile[href="#amministrazione"] .tileLabel{font-size:13px}
 @media(min-width:700px){#fpHomeDashboard .homeTile{min-height:140px}#fpHomeDashboard .homeTile svg{width:58px;height:58px}#fpHomeDashboard .fp90tile{min-height:155px}#fpHomeDashboard .homeTile[href="#lega"]{min-height:140px}#fpHomeDashboard .homeTile[href="#lega"] svg{width:58px;height:58px}#fpHomeDashboard .homeTile[href="#amministrazione"]{min-height:50px}}
 @media(max-width:360px){#fpHomeDashboard .homeCards{gap:6px}#fpHomeDashboard .homeTile{min-height:94px}#fpHomeDashboard .homeTile svg{width:38px;height:38px}#fpHomeDashboard .fp90tile .tileLabel:after{font-size:10px}#fpHomeDashboard .homeTile[href="#lega"]{min-height:94px}}
-.fpAvail{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;font:bold 14px/1 Arial,sans-serif;min-width:13px;margin:0 2px;cursor:pointer}.fpNameLine{display:flex;align-items:flex-start;gap:3px;min-width:0}.fpNameMark{flex:none;padding-top:2px}.fpNameMark:empty{display:none}.fpNameText{flex:1;min-width:0;overflow-wrap:anywhere}.fpNameText .fpPlayerDetailBtn{text-align:left;max-width:100%}.fpAvail-injured,.fpAvail-suspended{color:#b31e29}.fpAvail-doubt{color:#171717;background:#ffda24;border-radius:3px;box-sizing:border-box;font-weight:900}.fpPlayerGrip{grid-column:1;grid-row:1;display:flex;flex-direction:column;align-items:center;justify-content:center;align-self:stretch;min-width:0;gap:0}.fpPlayerGrip .fpNameMark{padding:0;flex:none;line-height:1}.fpPlayerGrip .fpAvail{font-size:22px;min-width:0;margin:0;line-height:1.1}.fpPlayerGrip .grip{width:100%;min-width:0;flex:0 0 44px}.fpPlayerGrip .fpNameMark:empty{display:none}.fpPlayerGrip .fpAvail-doubt{width:20px;height:20px;font-size:18px;line-height:1}.fpAvailLegend .fpAvail-doubt{color:#171717;width:15px;height:15px;font-size:12px;line-height:1}.fpAvailLegend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:11px;color:#536477;margin:5px 0}.fpAvailEdit{font:bold 12px/1 Arial,sans-serif;padding:0 3px;border:0;background:transparent;color:#60727d}.fpAvailDialog{width:min(92vw,400px);border:1px solid #cbd5d8;border-radius:12px;padding:18px}.fpAvailDialog label{display:block;margin:10px 0}.fpAvailDialog input,.fpAvailDialog select{width:100%;margin-top:5px}.fpAvailSync{padding:9px 12px;border:1px solid #d5e0dc;border-radius:8px;margin:6px 0;background:#f4f8f6;display:grid;gap:2px}.fpAvailSync small{font-size:11px;color:#536477}.fpAvailWarning{color:#925300;font-weight:700;font-size:12px}</style><style>.priorityLink[hidden],#pairEditor[hidden]{display:none!important}.priorityLink{vertical-align:baseline}#pairEditor select{font-size:16px;max-width:100%}</style>
+.fpAvail{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;font:bold 14px/1 Arial,sans-serif;min-width:13px;margin:0 2px;cursor:pointer}.fpNameLine{display:flex;align-items:flex-start;gap:3px;min-width:0}.fpNameMark{flex:none;padding-top:2px}.fpNameMark:empty{display:none}.fpNameText{flex:1;min-width:0;overflow-wrap:anywhere}.fpNameText .fpPlayerDetailBtn{text-align:left;max-width:100%}.fpAvail-injured,.fpAvail-suspended{color:#b31e29}.fpAvail-doubt{color:#171717;background:#ffda24;border-radius:3px;box-sizing:border-box;font-weight:900}.fpPlayerGrip{grid-column:1;grid-row:1;display:flex;flex-direction:column;align-items:center;justify-content:center;align-self:stretch;min-width:0;gap:0}.fpPlayerGrip .fpNameMark{padding:0;flex:none;line-height:1}.fpPlayerGrip .fpAvail{font-size:22px;min-width:0;margin:0;line-height:1.1}.fpPlayerGrip .grip{width:100%;min-width:0;flex:0 0 44px}.fpPlayerGrip .fpNameMark:empty{display:none}.fpPlayerGrip .fpAvail-doubt{width:20px;height:20px;font-size:18px;line-height:1}.fpAvailLegend .fpAvail-doubt{color:#171717;width:15px;height:15px;font-size:12px;line-height:1}.fpAvailLegend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:11px;color:#536477;margin:5px 0}.fpAvailEdit{font:bold 12px/1 Arial,sans-serif;padding:0 3px;border:0;background:transparent;color:#60727d}.fpAvailDialog{width:min(92vw,400px);border:1px solid #cbd5d8;border-radius:12px;padding:18px}.fpAvailDialog label{display:block;margin:10px 0}.fpAvailDialog input,.fpAvailDialog select{width:100%;margin-top:5px}.fpAvailSync{padding:9px 12px;border:1px solid #d5e0dc;border-radius:8px;margin:6px 0;background:#f4f8f6;display:grid;gap:2px}.fpAvailSync small{font-size:11px;color:#536477}.fpAvailWarning{color:#925300;font-weight:700;font-size:12px}
+/* Compact the existing shortcuts; no blank grid slots for inactive functions. */
+#fpHomeDashboard .homeCards>.fp209Feature[data-visible-shortcuts="4"]{grid-template-rows:auto repeat(2,minmax(36px,auto))}
+#fpHomeDashboard .fp209Feature[data-visible-shortcuts] .fp209Shortcut:not([hidden]){grid-column:auto;grid-row:auto}
+#fpHomeDashboard .fp209Feature[data-visible-shortcuts] .fp209Shortcut[hidden]{display:none!important}
+#fpHomeDashboard .fp209Feature[data-visible-shortcuts]>.fp90tile{grid-column:1/-1!important;grid-row:1!important}
+#fpHomeDashboard .fp209Feature[data-visible-shortcuts="5"] .fp209Side:last-child .fp209Shortcut:last-child{grid-column:1/-1}
+</style><style>.priorityLink[hidden],#pairEditor[hidden]{display:none!important}.priorityLink{vertical-align:baseline}#pairEditor select{font-size:16px;max-width:100%}</style>
 <style>/* V149: symmetrical home for every account */
 #fpHomeDashboard .homeCards{grid-template-columns:repeat(6,minmax(0,1fr));grid-auto-rows:auto}
 #fpHomeDashboard .homeCards>.homeTile:not(.fp90tile){grid-column:span 2;min-height:110px;padding:10px 5px;flex-direction:column;gap:8px}
@@ -1346,9 +1353,10 @@ async function fpLiveRoundView(){
    if(started&&!closed){
     const cycle=await fetch("/api/auth/round-cycle",{cache:"no-store"}).then(r=>r.ok?r.json():null).catch(()=>null);if(!root.isConnected||token!==seq)return;
     if(cycle?.day===day&&cycle.phase==="technical"){
-     root.querySelector("#fpLiveDeliveries").hidden=true;root.querySelector("#fpLiveDirect").disabled=true;sim.disabled=true;simReason.textContent="In attesa di convalida";broadcast.dataset.phase="closed";broadcast.innerHTML="<strong>Diretta conclusa</strong><p>In attesa della convalida dei risultati.</p>";status.textContent="";body.replaceChildren();search.hidden=true;pdf.hidden=true;paintedDay=null;paintedHtml=null;latestData=null;return;
+     root.querySelector("#fpLiveDeliveries").hidden=true;root.querySelector("#fpLiveDirect").disabled=true;root.querySelector("#fpLiveDirect").hidden=true;sim.disabled=true;sim.hidden=true;simReason.textContent="In attesa di convalida";broadcast.dataset.phase="closed";broadcast.innerHTML="<strong>Diretta conclusa</strong><p>In attesa della convalida dei risultati.</p>";status.textContent="";body.replaceChildren();search.hidden=true;pdf.hidden=true;paintedDay=null;paintedHtml=null;latestData=null;return;
     }
    }
+   sim.hidden=sim.disabled;root.querySelector("#fpLiveDirect").hidden=!started;tabs.style.gridTemplateColumns="repeat("+((started?1:1)+Number(!sim.hidden))+",minmax(0,1fr))";
    if(previousDay!==day||!started){pdf.hidden=true;pdf.onclick=null;}
    const delivery=root.querySelector("#fpLiveDeliveries"),direct=root.querySelector("#fpLiveDirect");delivery.hidden=started;direct.disabled=!started;tabs.classList.toggle("fpLiveStarted",started);delivery.removeAttribute("aria-current");direct.removeAttribute("aria-current");(started?direct:delivery).setAttribute("aria-current","page");search.hidden=!started;
    if(!started){
@@ -2089,7 +2097,9 @@ function fpDesktopHome(){
  const left=document.createElement("div"),right=document.createElement("div");left.className=right.className="fp209Side";
  const link=(label,sub,route,intent,allowed)=>{const a=document.createElement("a");a.className="fp209Shortcut";a.innerHTML="<strong>"+label+"</strong><small>"+sub+"</small>";if(allowed){a.href="#"+route;if(intent)a.onclick=()=>{fpHomeLiveIntent=intent}}else{a.setAttribute("aria-disabled","true");a.title="Permesso non disponibile"}return a};
  const canForecast=!!(activeUser?.level===3||activeUser?.results)&&sectionAllowed("statistiche"),cycleLink=link("Diretta","Verifica stato giornata","novantesimo","direct",false);
- left.append(link("Formazioni","Consegne e incontri","novantesimo","formations",true),cycleLink,link("Simulazioni","Proiezioni della giornata","novantesimo","simulation",canForecast));
+ const simLink=link("Simulazioni","Proiezioni della giornata","novantesimo","simulation",canForecast);
+ cycleLink.hidden=true;simLink.hidden=true;feature.dataset.visibleShortcuts="4";
+ left.append(link("Formazioni","Consegne e incontri","novantesimo","formations",true),cycleLink,simLink);
  async function syncCycle(){
   if(!cycleLink.isConnected)return;
   try{const res=await fetch("/api/auth/round-cycle",{cache:"no-store"}),v=await res.json();if(!res.ok||!cycleLink.isConnected)return;
@@ -2097,20 +2107,22 @@ function fpDesktopHome(){
    cycleLink.querySelector("strong").textContent=forecast?"Pronostico":"Diretta";
    cycleLink.querySelector("small").textContent=forecast?v.day+"ª giornata":live?"La giornata in corso":v.phase==="technical"?"In attesa di convalida":"Non disponibile";
    const enabled=live||forecast&&canForecast;
+   cycleLink.hidden=!enabled;simLink.hidden=!(live&&canForecast);
+   feature.dataset.visibleShortcuts=String(4+Number(!cycleLink.hidden)+Number(!simLink.hidden));
    cycleLink.toggleAttribute("aria-disabled",!enabled);if(!enabled)cycleLink.setAttribute("aria-disabled","true");
    cycleLink.title=forecast?"Pronostico della prossima giornata":v.phase==="technical"?"In attesa di convalida":"Diretta";
    if(enabled){cycleLink.href=forecast?"#home":"#novantesimo";cycleLink.onclick=forecast?e=>{e.preventDefault();fpPreMatchForecast()}:()=>{fpHomeLiveIntent="direct"};}
    else{cycleLink.removeAttribute("href");cycleLink.onclick=null;}
   }catch{}
  }
- syncCycle();const cycleTimer=setInterval(()=>{if(!cycleLink.isConnected){clearInterval(cycleTimer);return;}syncCycle()},60000);
+ const cycleTimer=setInterval(()=>{if(!cycleLink.isConnected){clearInterval(cycleTimer);return;}syncCycle()},30000);
  right.append(link("Voti","Dettaglio calciatori","novantesimo","votes",true),link("Risultati","Risultati della giornata","novantesimo","direct",true),link("Calendario e Classifica","Campionato e playoff","campionato","",sectionAllowed("campionato")));
  // Preserve the original tile and mobile layout: only move it while desktop media query matches.
  const portrait=hero.querySelector(".fp90art img");if(portrait)feature.style.setProperty("--fp209Portrait","url("+JSON.stringify(portrait.src)+")");hero.setAttribute("aria-label","Novantesimo Minuto – TELEPAPA");const tele=document.createElement("span");tele.className="fp209Tele";tele.textContent="TELEPAPA";hero.append(tele);tele.textContent="TelePapa 1";
  const archiveUrl="https://www.rainews.it/resizegd/2000x-/dl/img/2022/9/27/1664292425492_paolovalentiminuto.jpg";
  const vintage=document.createElement("span");vintage.className="fp209Archive";vintage.setAttribute("aria-hidden","true");vintage.innerHTML='<span class="fp209ArchivePortrait"></span><span class="fp209ArchiveMark"></span>';hero.append(vintage);
  const preload=new Image();preload.onload=()=>{if(preload.naturalWidth>=800&&hero.isConnected){feature.style.setProperty("--fp209Archive","url("+JSON.stringify(archiveUrl)+")");feature.classList.add("fp209ArchiveReady")}};preload.src=archiveUrl;
- const marker=document.createComment("original Novantesimo position");hero.before(marker);feature.append(left,hero,right);marker.after(feature);
+ const marker=document.createComment("original Novantesimo position");hero.before(marker);feature.append(left,hero,right);marker.after(feature);syncCycle();
  const mq=matchMedia("(min-width: 700px)");const layout=()=>{if(!grid.isConnected)return;if(mq.matches){feature.hidden=false;if(hero.parentNode!==feature)feature.insertBefore(hero,right);grid.classList.add("fp209Desktop")}else{feature.hidden=false;if(hero.parentNode!==feature)feature.insertBefore(hero,right);grid.classList.remove("fp209Desktop")}};layout();
  // Measure the banner, never resize it. Equal rows plus their actual CSS gap equal its border-box height.
  const syncMenuHeight=()=>{if(!grid.isConnected||!mq.matches)return;const h=feature.getBoundingClientRect().height;const gap=parseFloat(getComputedStyle(grid).rowGap)||0;if(h>gap)grid.style.setProperty("--fp209MenuTileHeight",((h-gap)/2)+"px")};
