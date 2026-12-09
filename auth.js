@@ -1178,7 +1178,7 @@ if(path==="/api/auth/press"){
  if(b?.action==="admin-submit"){
  if(!admin)return json({error:"Accesso riservato"},403);
  const username=String(b.username||"").trim().toLowerCase();
- if(!hasTeam(username)||!Number.isInteger(b.day)||b.day<1||b.day>21||!["pre","post"].includes(b.phase)||typeof b.body!=="string"||!b.body.trim()||b.body.trim().length>600)return json({error:"Dati non validi: massimo 600 caratteri"},400);
+ if(!hasTeam(username)||!Number.isInteger(b.day)||b.day<1||b.day>21||!["pre","post"].includes(b.phase)||typeof b.body!=="string"||!b.body.trim()||b.body.trim().length>1000)return json({error:"Dati non validi: massimo 1000 caratteri"},400);
  const existing=await db.prepare("SELECT id,body,status FROM fp_press WHERE season=? AND day=? AND phase=? AND username=?").bind(season,b.day,b.phase,username).first();
  if(existing&&b.replace!==true)return json({error:"Dichiarazione già presente: nessuna modifica effettuata"},409);
  const now=Date.now();
@@ -1193,7 +1193,7 @@ if(path==="/api/auth/press"){
  if(!Number.isInteger(b?.day)||b.day<1||b.day>21||!["pre","post"].includes(b.phase))return json({error:"Giornata o fase non valida"},400);
  await db.prepare("CREATE TABLE IF NOT EXISTS fp_deadlines(day INTEGER PRIMARY KEY,kickoff INTEGER NOT NULL)").run();const window=(await fpEditorialWindows(db,b.day))[b.phase];if(!window||Date.now()<window.opens||Date.now()>=window.closes)return json({error:"Sala stampa non aperta per questa edizione."},409);
  if(b.action==="withdraw"){await db.prepare("DELETE FROM fp_press WHERE season=? AND day=? AND phase=? AND username=? AND status<>'approved'").bind(season,b.day,b.phase,u.username).run();return json({ok:true});}
- if(b.action!=="submit"||typeof b.body!=="string"||!b.body.trim()||b.body.trim().length>1500)return json({error:"Scrivi da 1 a 1500 caratteri"},400);
+ if(b.action!=="submit"||typeof b.body!=="string"||!b.body.trim()||b.body.trim().length>1000)return json({error:"Scrivi da 1 a 1000 caratteri"},400);
  const existing=await db.prepare("SELECT status FROM fp_press WHERE season=? AND day=? AND phase=? AND username=?").bind(season,b.day,b.phase,u.username).first();
  // Approved statements may be revised while the editorial window is open.
  const now=Date.now();
