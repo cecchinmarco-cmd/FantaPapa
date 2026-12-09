@@ -1037,7 +1037,7 @@ async function fpEditorialPlan(db){
  Object.assign(w,{opens:Math.min(w.opens,p),closes,prepare:closes,release,extraordinary:{previousDay:day,nextDay:day+1,validatedAt:p,gapHours:gap/hour,urgent:gap<12*hour}});
  // One canonical press window, under the upcoming day; old submissions remain archived.
  (windows[day]??={}).post={opens:p,closes,prepare:closes,release,mergedInto:day+1};
- }else{const shortened=gap>=36*hour&&gap<=48*hour;const target=Math.ceil((p+(shortened?8:12)*hour)/hour)*hour;let release=fpDaylightRelease(target+2*hour,k>p?k-hour:Infinity),close=Math.max(target,release-2*hour);if(day===3&&p<Date.parse("2026-12-09T06:00:00+01:00")&&!post.has(day)){close=Date.parse("2026-12-09T06:00:00+01:00");release=Date.parse("2026-12-09T12:00:00+01:00");}(windows[day]??={}).post={opens:p,closes:close,prepare:close,release};}
+ }else{const shortened=gap>=36*hour&&gap<=48*hour;const target=Math.ceil((p+(shortened?8:12)*hour)/hour)*hour;let release=fpDaylightRelease(target+2*hour,k>p?k-hour:Infinity),close=Math.max(target,release-2*hour);if(day===3&&p<Date.parse("2026-12-09T11:00:00+01:00")){close=Date.parse("2026-12-09T11:00:00+01:00");release=Date.parse("2026-12-09T12:00:00+01:00");}(windows[day]??={}).post={opens:p,closes:close,prepare:close,release};}
  }
  return windows;
 }
