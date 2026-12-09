@@ -325,6 +325,15 @@ await db.prepare("INSERT OR IGNORE INTO fp_formations(day,owner,payload,updated,
 if(path==="/api/auth/formation/current"&&req.method==="GET"){if(u.level!==3&&!u.views.includes("formazione")&&!u.collaborator)return json({error:"Non autorizzato"},403);const rows=await db.prepare("SELECT day FROM fp_results WHERE confirmed=1 GROUP BY day HAVING COUNT(*)=4 ORDER BY day").all();const closed=new Set(rows.results.map(r=>r.day));let day=1;while(day<21&&closed.has(day))day++;return json({day,finished:day===21&&closed.has(21)})}
 if(path==="/api/auth/formation/status"&&req.method==="GET"){if(u.level!==3&&!u.views.includes("calendario"))return json({error:"Non autorizzato"},403);const rows=await db.prepare("SELECT day,owner,updated,actor,late FROM fp_formations").all();return json({rows:rows.results})}
 if(path==="/api/auth/formation/deadlines"&&req.method==="GET"){if(u.level!==3&&!u.views.includes("formazione")&&!u.views.includes("calendario"))return json({error:"Non autorizzato"},403);const rows=await db.prepare("SELECT day,kickoff FROM fp_deadlines ORDER BY day").all();return json({rows:rows.results})}
+if(path==="/api/auth/formation/plain"&&req.method==="GET"){
+ if(!validDay(day))return json({error:"Giornata non valida"},400);
+ const deadline=await db.prepare("SELECT kickoff FROM fp_deadlines WHERE day=?").bind(day).first();
+ if(!Number.isFinite(deadline?.kickoff)||Date.now()<deadline.kickoff)return json({error:"Disponibile dal calcio d’inizio"},403);
+ const [rows,snapshot]=await Promise.all([db.prepare("SELECT owner,payload,updated,actor,late FROM fp_formations WHERE day=?").bind(day).all(),db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first()]);
+ const roster=snapshot?JSON.parse(snapshot.payload).players:[],teams={};
+ for(const n of allOwners){const row=rows.results.find(r=>r.owner===n);if(!row)continue;const p=JSON.parse(row.payload),ids=new Set(Object.values(p.order||{}).flat().map(String));teams[n]={formation:{payload:{order:p.order,modules:p.modules,exceptions:p.exceptions,departments:p.departments,pairs:p.pairs},updated:row.updated,actor:row.actor,late:row.late},players:roster.filter(x=>ids.has(String(x.id))).map(x=>({id:x.id,name:x.name,team:x.team}))};}
+ return json({day,teams});
+}
 if(!validDay(day)||!allOwners.includes(owner))return json({error:"Giornata o utente non valido"},400);
 const canEdit=u.level===3||u.collaborator||u.username===owner&&u.views.includes("formazione")&&u.views.includes("formazione-edit");
 let canRead=u.level===3||u.collaborator||u.username===owner;
