@@ -1175,6 +1175,16 @@ if(path==="/api/auth/press"){
  if(req.method!=="POST")return json({error:"Metodo non consentito"},405);
  if(req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Origine non valida"},403);
  let b;try{b=await req.json()}catch{return json({error:"Dati non validi"},400)}
+ if(b?.action==="admin-submit"){
+ if(!admin)return json({error:"Accesso riservato"},403);
+ const username=String(b.username||"").trim().toLowerCase();
+ if(!hasTeam(username)||!Number.isInteger(b.day)||b.day<1||b.day>21||!["pre","post"].includes(b.phase)||typeof b.body!=="string"||!b.body.trim()||b.body.trim().length>600)return json({error:"Dati non validi: massimo 600 caratteri"},400);
+ const existing=await db.prepare("SELECT id,body,status FROM fp_press WHERE season=? AND day=? AND phase=? AND username=?").bind(season,b.day,b.phase,username).first();
+ if(existing&&b.replace!==true)return json({error:"Dichiarazione già presente: nessuna modifica effettuata"},409);
+ const now=Date.now();
+ await db.prepare("INSERT INTO fp_press(season,day,phase,username,profile,body,status,created,updated) VALUES (?,?,?,?,'fantallenatore',?,'approved',?,?) ON CONFLICT(season,day,phase,username) DO UPDATE SET body=excluded.body,status='approved',updated=excluded.updated").bind(season,b.day,b.phase,username,b.body.trim(),now,now).run();
+ return json({ok:true});
+ }
  if(b?.action==="moderate"){
  if(!admin)return json({error:"Accesso riservato"},403);
  if(!Number.isInteger(b.id)||!["approved","rejected","pending"].includes(b.status))return json({error:"Dati non validi"},400);
