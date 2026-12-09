@@ -791,9 +791,11 @@ async function fpRoundCycle(req,env){
   const {finished,source}=await fpRoundFinished(env,day,kickoff,now);
   return json({day,phase:finished?"technical":"live",source});
  }
- if(new URL(req.url).searchParams.get("detail")!=="1")return json({day,phase:"forecast",kickoff});
+ const detail=new URL(req.url).searchParams.get("detail");
+ if(detail!=="1"&&detail!=="players")return json({day,phase:"forecast",kickoff});
  if(!fpSimAccess(u))return json({error:"Pronostico non autorizzato"},403);
  const roster=input.roster.map(p=>({...p,id:String(p.id),real:false,known:false})),profiles=fpForecastProfiles(input.daily,day,roster),forms={};
+ if(detail==="players")return json({day,phase:"forecast",kickoff,players:roster.map(p=>{const q=profiles.get(p.id);return q?{id:p.id,mean:Math.round(q.mean*100)/100,starter:Math.round(q.starter*100)}:null;}).filter(Boolean)});
  for(const owner of fpSimFantaFixtures[day-1].flat().map(x=>x.toLowerCase())){
   const order={};for(const role of ["P","D","C","A"])order[role]=roster.filter(p=>p.owner===owner&&p.role===role).sort((a,b)=>{const x=profiles.get(a.id),y=profiles.get(b.id);return (y.mean*y.starter)-(x.mean*x.starter)||a.id.localeCompare(b.id)}).map(p=>p.id);
   forms[owner]={order,modules:["3-4-3","4-3-3","4-4-2","3-5-2","5-3-2","4-5-1","5-4-1"],exceptions:[],departments:{},pairs:[]};
