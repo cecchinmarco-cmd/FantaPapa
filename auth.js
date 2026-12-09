@@ -725,7 +725,7 @@ function fpProbabilityEstimate(day,forms,roster,match,params={},profiles=new Map
  const settings={starter:clamp(params.starter,0,100,70),sub:clamp(params.sub,0,100,65),mean:clamp(params.mean,3,10,6),spread:clamp(params.spread,.25,3,1.25)};
  let seed=873291;const rnd=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
  const goal=clamp(params.goal,0,150,78),targetSide=params.side===1?1:0,target=Array.isArray(params.result)&&params.result.length===2&&params.result.every(x=>Number.isInteger(x)&&x>=0&&x<=20)?params.result:null;
- const byScore={},outcomes=[0,0,0],totals=[[],[]],routes=new Map();let reached=0,exact=0;
+ const byScore={},outcomes=[0,0,0],totals=[[],[]],routes=new Map(),xiCounts=[{},{}],modules=[{},{}];let reached=0,exact=0;
  const objective=["win","draw","notlose"].includes(params.objective)?params.objective:null;
  for(let i=0;i<n;i++){
   const maps=teams.map(t=>Object.fromEntries(t.map(p=>{
@@ -741,7 +741,7 @@ function fpProbabilityEstimate(day,forms,roster,match,params={},profiles=new Map
    const fv=presence==="-"||!hasVote?null:Math.round(value*2)/2;
    return [p.id,[presence,null,fv]];
   })));
-  const points=owners.map((o,j)=>calculateSheetProgressCore(forms[o],maps[j]).finalTotal+(j===0&&day<=14?2:0)),g=points.map(fpGoals);
+  const evaluated=owners.map((o,j)=>calculateSheetProgressCore(forms[o],maps[j]));if(params.preview)evaluated.forEach((v,j)=>{for(const id of v.initialIds||[])xiCounts[j][id]=(xiCounts[j][id]||0)+1;if(v.module)modules[j][v.module]=(modules[j][v.module]||0)+1;});const points=evaluated.map((v,j)=>v.finalTotal+(j===0&&day<=14?2:0)),g=points.map(fpGoals);
   points.forEach((v,j)=>totals[j].push(v));outcomes[g[0]>g[1]?0:g[0]===g[1]?1:2]++;
   const key=g.join("–");byScore[key]=(byScore[key]||0)+1;
   const diff=g[targetSide]-g[1-targetSide],hit=objective==="win"?diff>0:objective==="draw"?diff===0:objective==="notlose"?diff>=0:points[targetSide]>=goal;
@@ -754,7 +754,7 @@ function fpProbabilityEstimate(day,forms,roster,match,params={},profiles=new Map
   }
  }
  const pct=x=>Math.round(x/n*1000)/10;
- return {samples:n,pending,objective,settings,outcomes:outcomes.map(pct),scores:Object.entries(byScore).sort((a,b)=>b[1]-a[1]).slice(0,12).map(([score,count])=>({score,pct:pct(count)})),totals:totals.map(t=>({min:Math.min(...t),max:Math.max(...t),mean:Math.round(t.reduce((a,b)=>a+b,0)/n*10)/10})),goal,targetSide,reached:pct(reached),target,exact:pct(exact),routes:[...routes.values()].sort((a,b)=>b.count-a.count).slice(0,5).map(r=>({...r,pct:pct(r.count)}))};
+ return {samples:n,pending,objective,settings,xiCounts,modules,outcomes:outcomes.map(pct),scores:Object.entries(byScore).sort((a,b)=>b[1]-a[1]).slice(0,12).map(([score,count])=>({score,pct:pct(count)})),totals:totals.map(t=>({min:Math.min(...t),max:Math.max(...t),mean:Math.round(t.reduce((a,b)=>a+b,0)/n*10)/10})),goal,targetSide,reached:pct(reached),target,exact:pct(exact),routes:[...routes.values()].sort((a,b)=>b.count-a.count).slice(0,5).map(r=>({...r,pct:pct(r.count)}))};
 }
 // Public-roster preview: never read or reveal submitted formation choices.
 const fpForecastCache=new Map();
@@ -798,9 +798,29 @@ async function fpRoundCycle(req,env){
   const order={};for(const role of ["P","D","C","A"])order[role]=roster.filter(p=>p.owner===owner&&p.role===role).sort((a,b)=>{const x=profiles.get(a.id),y=profiles.get(b.id);return (y.mean*y.starter)-(x.mean*x.starter)||a.id.localeCompare(b.id)}).map(p=>p.id);
   forms[owner]={order,modules:["3-4-3","4-3-3","4-4-2","3-5-2","5-3-2","4-5-1","5-4-1"],exceptions:[],departments:{},pairs:[]};
  }
- const key=JSON.stringify([day,roster.map(p=>[p.id,p.owner,p.role,p.name,profiles.get(p.id)]).map(([id,o,r,n,p])=>[id,o,r,n,p.n,p.mean,p.starter,p.sub,p.votes])]);
+ // The baseline contains only public roster information. Never cache private formation outputs.
+ const own=typeof u.team==="string"?u.team.toLowerCase():null,actual=own&&input.owners[own]&&forms[own]?input.owners[own]:null;
+ const key=JSON.stringify([day,roster.map(p=>{const q=profiles.get(p.id);return [p.id,p.owner,p.role,p.name,q.n,q.mean,q.starter,q.sub,q.votes]})]);
+ const build=(match,selected)=>{
+  const v=fpProbabilityEstimate(day,selected,roster,match,{objective:"win",preview:true},profiles);
+  return {match,outcomes:v.outcomes,scores:v.scores,totals:v.totals,players:match.map((n,j)=>{
+   const owner=n.toLowerCase(),f=selected[owner],mode=Object.entries(v.modules[j]).sort((a,b)=>b[1]-a[1])[0]?.[0]||f.modules[0];
+   const sizes=[1,...mode.split("-").map(Number)];
+   return ["P","D","C","A"].flatMap((role,k)=>{
+    const ordered=(f.order[role]||[]).map(String),ranked=ordered.slice().sort((a,b)=>(v.xiCounts[j][b]||0)-(v.xiCounts[j][a]||0)||ordered.indexOf(a)-ordered.indexOf(b)),xi=new Set(ranked.slice(0,sizes[k]));
+    return ordered.map(id=>{const p=roster.find(x=>x.id===id&&x.owner===owner),q=profiles.get(id);return p&&q?{id,name:p.name,role,mean:Math.round(q.mean*100)/100,starter:Math.round(q.starter*100),xi:xi.has(id),n:q.n}:null}).filter(Boolean);
+   });
+  }),modules:v.modules.map(x=>Object.entries(x).sort((a,b)=>b[1]-a[1])[0]?.[0]||null)};
+ };
  let result=fpForecastCache.get(key);
- if(!result){try{result=fpSimFantaFixtures[day-1].map(match=>{const v=fpProbabilityEstimate(day,forms,roster,match,{objective:"win",preview:true},profiles);return {match,outcomes:v.outcomes,scores:v.scores,totals:v.totals,players:match.map(n=>roster.filter(p=>p.owner===n.toLowerCase()).map(p=>({name:p.name,role:p.role,mean:Math.round(profiles.get(p.id).mean*10)/10,n:profiles.get(p.id).n})))};});}catch(e){console.error("Pronostico",e);return json({error:"Pronostico non disponibile: "+e.message},409);}fpForecastCache.clear();fpForecastCache.set(key,result);}
+ try{
+  if(!result){result=fpSimFantaFixtures[day-1].map(match=>build(match,forms));fpForecastCache.clear();fpForecastCache.set(key,result);}
+  // Persist the first public forecast once; never persist personalized projections here.
+  await db.prepare("CREATE TABLE IF NOT EXISTS fp_forecast_baseline(day INTEGER PRIMARY KEY,payload TEXT NOT NULL,created INTEGER NOT NULL)").run();
+  await db.prepare("INSERT OR IGNORE INTO fp_forecast_baseline VALUES (?,?,?)").bind(day,JSON.stringify(result),now).run();
+  if(actual){const selected={...forms,[own]:actual};result=result.map(m=>m.match.some(n=>n.toLowerCase()===own)?{...build(m.match,selected),personalized:own}:m);}
+ }catch(e){console.error("Pronostico",e);return json({error:"Pronostico non disponibile: "+e.message},409);}
+
  return json({day,phase:"forecast",kickoff,matches:result});
 }
 async function fpSimApi(req,db,env){
