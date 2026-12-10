@@ -46,13 +46,15 @@ export function parseGazzetta(raw, options={}){
  if(!blocks.length)throw Error("Nessuna squadra riconosciuta. Apri la lista completa Gazzetta e copia anche i nomi dei giocatori, non soltanto il fondo pagina.");if(new Set(blocks.map(b=>b.code)).size!==blocks.length)throw Error("Squadre duplicate: copia una sola lista.");
  const records=[];
  const role=/^(Portiere|Difensore|Centrocampista|Attaccante|-)$/i;
- const returnPattern=/^(Da valutare|Stagione finita|Rientro alla \d+)$/i;
+ const returnPattern=/^(Da valutare|Stagione finita|Rientro alla \d+(?:[ª°a])?(?:\s+giornata)?)$/i;
+ const playerAt=(i,stop)=>{const name=lines[i];if(!name||/^(Infortunati|Squalificati)$/i.test(name))return null;const offset=lines[i+1]===name?2:1;return i+offset+1<stop&&role.test(lines[i+offset]||"")&&returnPattern.test(lines[i+offset+1]||"")?{offset,role:lines[i+offset],returnNote:lines[i+offset+1]}:null;};
  for(let k=0;k<blocks.length;k++){const b=blocks[k], stop=blocks[k+1]?.index??end;let status="", n=0;
  for(let i=b.start;i<stop;){const v=lines[i];if(/^(Infortunati|Squalificati)$/i.test(v)){status=/^Squalificati$/i.test(v)?"suspended":"injured";i++;continue;}
- if(!status||v!==lines[i+1]||!role.test(lines[i+2]||"")||!returnPattern.test(lines[i+3]||""))throw Error("Formato non riconosciuto: "+b.team+" · "+v);
- const returnNote=lines[i+3];let j=i+4,notes=[];while(j<stop&&!/^(Infortunati|Squalificati)$/i.test(lines[j])&&!(lines[j]===lines[j+1]&&role.test(lines[j+2]||""))){notes.push(lines[j++]);}
+ const entry=playerAt(i,stop);
+ if(!status||!entry)throw Error("Formato non riconosciuto: "+b.team+" · "+v);
+ const returnNote=entry.returnNote;let j=i+entry.offset+2,notes=[];while(j<stop&&!/^(Infortunati|Squalificati)$/i.test(lines[j])&&!playerAt(j,stop)){notes.push(lines[j++]);}
  const note=[returnNote,...notes].join(" · ").slice(0,250);
- records.push({team:b.team,code:b.code,name:v,role:lines[i+2],status:status==="suspended"?status:/da valutare/i.test(note)?"doubt":"injured",note});n++;i=j;
+ records.push({team:b.team,code:b.code,name:v,role:entry.role,status:status==="suspended"?status:/da valutare/i.test(note)?"doubt":"injured",note});n++;i=j;
  }
  if(n!==b.count)throw Error("Conteggio non coerente per "+b.team+": "+n+"/"+b.count);
  }
