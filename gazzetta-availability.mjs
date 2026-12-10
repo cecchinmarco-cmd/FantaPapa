@@ -47,12 +47,12 @@ export function parseGazzetta(raw, options={}){
  const records=[];
  const role=/^(Portiere|Difensore|Centrocampista|Attaccante|-)$/i;
  const returnPattern=/^(Da valutare|Stagione finita|Rientro alla \d+(?:[ª°a])?(?:\s+giornata)?)$/i;
- const playerAt=(i,stop)=>{const name=lines[i];if(!name||/^(Infortunati|Squalificati)$/i.test(name))return null;const offset=lines[i+1]===name?2:1;return i+offset+1<stop&&role.test(lines[i+offset]||"")&&returnPattern.test(lines[i+offset+1]||"")?{offset,role:lines[i+offset],returnNote:lines[i+offset+1]}:null;};
+ const playerAt=(i,stop)=>{const name=lines[i];if(!name||/^(Infortunati|Squalificati)$/i.test(name))return null;const offset=lines[i+1]===name?2:1;if(i+offset>=stop||!role.test(lines[i+offset]||""))return null;const hasReturn=i+offset+1<stop&&returnPattern.test(lines[i+offset+1]||"");return {offset,role:lines[i+offset],returnNote:hasReturn?lines[i+offset+1]:"Rientro non indicato",next:i+offset+1+(hasReturn?1:0)};};
  for(let k=0;k<blocks.length;k++){const b=blocks[k], stop=blocks[k+1]?.index??end;let status="", n=0;
  for(let i=b.start;i<stop;){const v=lines[i];if(/^(Infortunati|Squalificati)$/i.test(v)){status=/^Squalificati$/i.test(v)?"suspended":"injured";i++;continue;}
  const entry=playerAt(i,stop);
  if(!status||!entry)throw Error("Formato non riconosciuto: "+b.team+" · "+v);
- const returnNote=entry.returnNote;let j=i+entry.offset+2,notes=[];while(j<stop&&!/^(Infortunati|Squalificati)$/i.test(lines[j])&&!playerAt(j,stop)){notes.push(lines[j++]);}
+ const returnNote=entry.returnNote;let j=entry.next,notes=[];while(j<stop&&!/^(Infortunati|Squalificati)$/i.test(lines[j])&&!playerAt(j,stop)){notes.push(lines[j++]);}
  const note=[returnNote,...notes].join(" · ").slice(0,250);
  records.push({team:b.team,code:b.code,name:v,role:entry.role,status:status==="suspended"?status:/da valutare/i.test(note)?"doubt":"injured",note});n++;i=j;
  }
