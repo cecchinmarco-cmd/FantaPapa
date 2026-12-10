@@ -1174,6 +1174,15 @@ if(req.method==="GET"&&["/api/auth/formation-progress","/api/auth/xi-progress","
  const u=await session(req,db);if(u){await db.batch([db.prepare("CREATE TABLE IF NOT EXISTS fp_roster_snapshot (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, updated INTEGER NOT NULL)"),db.prepare("CREATE TABLE IF NOT EXISTS fp_daily_stats (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, updated INTEGER NOT NULL)")]);await applyG13BolognaVenezia(db);}
 }
 if(path==="/api/auth/login-log"){const u=await permissions(db,await session(req,db));if(u?.level!==3||req.method!=="GET")return json({error:"Accesso riservato"},403);const username=new URL(req.url).searchParams.get("username");if(username){const rows=await db.prepare("SELECT level,created FROM fp_login_log WHERE username=? ORDER BY id DESC LIMIT 100").bind(username).all();return json({rows:rows.results})}const rows=await db.prepare("SELECT a.username,a.level,a.enabled,(SELECT COUNT(*) FROM fp_login_log l WHERE l.username=a.username) AS logins,(SELECT MAX(created) FROM fp_login_log l WHERE l.username=a.username) AS last_login,(SELECT updated FROM fp_activity t WHERE t.username=a.username) AS last_activity FROM ("+accountSQL+") a ORDER BY COALESCE(last_activity,last_login,0) DESC,a.username").all();return json({rows:rows.results})}
+if(path==="/api/auth/press/photo"){
+ const u=await permissions(db,await session(req,db));if(!u)return json({error:"Accesso richiesto"},401);
+ if(req.method!=="GET"&&req.method!=="POST")return json({error:"Metodo non consentito"},405);
+ if(req.method==="POST"&&(u.level!==3||req.headers.get("Origin")!==new URL(req.url).origin))return json({error:"Accesso riservato"},403);
+ await db.prepare("CREATE TABLE IF NOT EXISTS fp_press_photo (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL, updated INTEGER NOT NULL)").run();
+ if(req.method==="POST"){let b;try{b=await req.json()}catch{return json({error:"Dati non validi"},400)}if(typeof b.image!=="string"||b.image.length>160000||!/^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(b.image))return json({error:"Immagine JPEG non valida"},400);
+ await db.prepare("INSERT INTO fp_press_photo VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body,updated=excluded.updated").bind(b.image,Date.now()).run();return json({ok:true});}
+ const row=await db.prepare("SELECT body FROM fp_press_photo WHERE id=1").first();if(!row)return new Response(null,{status:404});return new Response(Uint8Array.from(atob(row.body),c=>c.charCodeAt(0)),{headers:{"Content-Type":"image/jpeg","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
+}
 if(path==="/api/auth/press"){
  const u=await permissions(db,await session(req,db));if(!u)return json({error:"Accesso richiesto"},401);
  const admin=u.level===3,season="2026/27";
@@ -1183,7 +1192,8 @@ if(path==="/api/auth/press"){
  const windows=await fpEditorialPlan(db);let totals=[],guestTotal=0;
  if(admin){const accounts=(await db.prepare(accountSQL).all()).results;const guests=new Set(accounts.filter(x=>x.enabled&&!hasTeam(x.username)).map(x=>x.username));guestTotal=guests.size;const entries=(await db.prepare("SELECT day,phase,username FROM fp_press WHERE season=?").bind(season).all()).results;
  for(const [key,phases] of Object.entries(windows))for(const [phase,w] of Object.entries(phases)){if(!w||w.mergedInto)continue;const day=Number(key),unique=new Set(entries.filter(r=>(r.day===day&&r.phase===phase)||(w.extraordinary&&r.day===w.extraordinary.previousDay&&r.phase==="post")).map(r=>r.username));totals.push({day,phase,n:[...unique].filter(hasTeam).length,guests:[...unique].filter(n=>guests.has(n)).length});}}
- const own=(await db.prepare("SELECT day,phase,status FROM fp_press WHERE season=? AND username=?").bind(season,u.username).all()).results;return json({rows:q.results,admin,profile:u.team?"fantallenatore":"spettatore",season,windows,own,...(admin?{totals,guestTotal}:{}),serverNow:Date.now()});
+ const own=(await db.prepare("SELECT day,phase,status FROM fp_press WHERE season=? AND username=?").bind(season,u.username).all()).results;let interviewResults=[];if(u.team){try{const results=await db.prepare("SELECT day,home,away,hg,ag FROM fp_results WHERE confirmed=1 AND (lower(home)=? OR lower(away)=?) ORDER BY day").bind(String(u.team).toLowerCase(),String(u.team).toLowerCase()).all();interviewResults=results.results;}catch{}}
+ return json({rows:q.results,admin,profile:u.team?"fantallenatore":"spettatore",season,windows,own,interviewResults,...(admin?{totals,guestTotal}:{}),serverNow:Date.now()});
  }
  if(req.method!=="POST")return json({error:"Metodo non consentito"},405);
  if(req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Origine non valida"},403);
