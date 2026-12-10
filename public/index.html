@@ -1111,7 +1111,13 @@ async function showRoster(){main.innerHTML='<h1 class="page-title">Rose</h1><p c
 function fpEvolutionMetric(players,metric,start,end){
  if(!players.length||end<=start)return null;
  const n=end-start,mean=arr=>arr.length?arr.reduce((a,b)=>a+b,0)/arr.length:null;
- if(!players.every(p=>Array.isArray(p.history)&&p.history.length>=end&&p.history.slice(start,end).every(q=>Array.isArray(q)&&["T","S","-"].includes(q[0]))))return null;
+ const idx={goals:0,scorers:0,assists:1,assistmen:1,conceded:2,clean:2}[metric];
+ const validHistory=p=>Array.isArray(p.history)&&p.history.length>=end&&p.history.slice(start,end).every(q=>Array.isArray(q)&&["T","S","-"].includes(q[0]));
+ if(idx!==undefined&&metric!=="clean"){
+  if(!players.every(p=>Array.isArray(p.events)&&p.events.length>=end&&p.events.slice(start,end).every(q=>Array.isArray(q)&&Number.isFinite(q[idx]))))return null;
+  return players.reduce((sum,p)=>sum+p.events.slice(start,end).reduce((v,q)=>v+q[idx],0),0)/n;
+ }
+ if(!players.every(validHistory))return null;
  const histories=players.map(p=>p.history.slice(start,end));
  if(["fm","mv","sumfm","fp"].includes(metric)){
   const by=histories.map(h=>h.map(q=>q[metric==="mv"?1:2]).filter(Number.isFinite));
@@ -1120,9 +1126,8 @@ function fpEvolutionMetric(players,metric,start,end){
   return mean(by.flat());
  }
  if(metric==="starts"||metric==="appearances")return histories.flat().filter(q=>metric==="starts"?q[0]==="T":["T","S"].includes(q[0])).length/n;
- const idx={goals:0,scorers:0,assists:1,assistmen:1,conceded:2,clean:2}[metric];
- if(idx===undefined||!players.every(p=>Array.isArray(p.events)&&p.events.length>=end&&p.events.slice(start,end).every(q=>Array.isArray(q)&&Number.isFinite(q[idx]))))return null;
- return players.reduce((sum,p)=>sum+p.events.slice(start,end).reduce((v,q,i)=>v+(metric==="clean"?Number(["T","S"].includes(p.history[start+i][0])&&q[2]===0):q[idx]),0),0)/n;
+ if(metric!=="clean"||!players.every(p=>Array.isArray(p.events)&&p.events.length>=end&&p.events.slice(start,end).every(q=>Array.isArray(q)&&Number.isFinite(q[2]))))return null;
+ return players.reduce((sum,p)=>sum+p.events.slice(start,end).reduce((v,q,i)=>v+Number(["T","S"].includes(p.history[start+i][0])&&q[2]===0),0),0)/n;
 }
 function fpInvestmentVerdict(score){
  if(!Number.isFinite(score))return "Non valutabile";
@@ -1137,7 +1142,7 @@ function rosterView(stats){if(!stats)return showRoster();main.innerHTML='<sectio
  const order=metric==="conceded"?-1:1;
  rows.sort((a,b)=>Number(a.delta===null)-Number(b.delta===null)||(a.delta===null||b.delta===null?0:dir*order*(a.delta-b.delta))||a.label.localeCompare(b.label,"it"));
  const esc=escapeHtml,signed=x=>x===null?"—":(x>0?"+":"")+number(x);
- root.innerHTML='<div class="sectionhead"><h2>Evoluzione · '+labels[metric]+'</h2>'+(avg?'<select id="switchAverage" aria-label="Tipo di rendimento">'+[["fp","Fantapunti"],["sumfm","Somma fantamedie"],["fm","Fantamedia"],["mv","Media voto"]].map(([k,n])=>'<option value="'+k+'" '+(metric===k?"selected":"")+'>'+n+'</option>').join("")+'</select>':'')+'</div><p class="subtle">Pre-asta: 11 giornate · FantaPapa: '+Math.max(0,cutoff-11)+' giornate disponibili. '+(isMean?'Medie dei voti disponibili.':'Valori per giornata, non totali.')+' '+(cutoff<end?'Eventi aggiornati solo fino alla '+cutoff+'ª Serie A. ':'')+'Campione ridotto: confronto descrittivo, non previsione.</p><div class="filters"><button id="fpEvolutionSort" type="button">'+(dir===-1?"Migliorati ↓":"Peggiorati ↓")+'</button></div>'+(rows.length?'<div class="tablewrap statsRank"><table><thead><tr><th>Pos.</th><th>'+(individual?'Calciatore':'Fantallenatore')+'</th><th>R</th><th>Prima<br>'+unit+'</th><th>Dopo<br>'+unit+'</th><th>Δ</th></tr></thead><tbody>'+rows.map((r,i)=>'<tr><td>'+(r.delta===null?'—':i+1)+'</td><td>'+esc(r.label)+(individual?'<small>'+esc(r.owner)+'</small>':'')+'</td><td>'+esc(r.dept==="total"?(r.role||"—"):r.dept)+'</td><td>'+number(r.before)+'</td><td>'+number(r.after)+'</td><td style="font-weight:700;color:'+(r.delta===null||r.delta===0?'inherit':r.delta*order>0?'#237348':'#a33333')+'">'+signed(r.delta)+'</td></tr>').join("")+'</tbody></table></div>':'<p class="notice">Dati confrontabili non ancora disponibili.</p>');
+ root.innerHTML='<div class="sectionhead"><h2>Evoluzione · '+labels[metric]+'</h2>'+(avg?'<select id="switchAverage" aria-label="Tipo di rendimento">'+[["fp","Fantapunti"],["sumfm","Somma fantamedie"],["fm","Fantamedia"],["mv","Media voto"]].map(([k,n])=>'<option value="'+k+'" '+(metric===k?"selected":"")+'>'+n+'</option>').join("")+'</select>':'')+'</div><p class="subtle">Pre-asta: 11 giornate · FantaPapa: '+Math.max(0,cutoff-11)+' giornate disponibili. '+(isMean?'Medie dei voti disponibili.':'Valori per giornata, non totali.')+' '+(cutoff<end?'Eventi aggiornati solo fino alla '+cutoff+'ª Serie A. ':'')+'Campione ridotto: confronto descrittivo, non previsione.</p><div class="filters"><button id="fpEvolutionSort" type="button">'+(dir===-1?"Migliorati ↓":"Peggiorati ↓")+'</button></div>'+(rows.length?'<div class="tablewrap statsRank"><table><thead><tr><th>Pos.</th><th>'+(individual?'Calciatore':'Fantallenatore')+'</th>'+((individual||split)?'<th>R</th>':'')+'<th>Prima<br>'+unit+'</th><th>Dopo<br>'+unit+'</th><th>Δ</th></tr></thead><tbody>'+rows.map((r,i)=>'<tr><td>'+(r.delta===null?'—':i+1)+'</td><td>'+esc(r.label)+(individual?'<small>'+esc(r.owner)+'</small>':'')+'</td>'+((individual||split)?'<td>'+esc(r.dept==="total"?(r.role||"—"):r.dept)+'</td>':'')+'<td>'+number(r.before)+'</td><td>'+number(r.after)+'</td><td style="font-weight:700;color:'+(r.delta===null||r.delta===0?'inherit':r.delta*order>0?'#237348':'#a33333')+'">'+signed(r.delta)+'</td></tr>').join("")+'</tbody></table></div>':'<p class="notice">Dati confrontabili non ancora disponibili.</p>');
  root.querySelector("#fpEvolutionSort").onclick=()=>{dir=-dir;draw()};
  root.querySelector("#switchAverage")?.addEventListener("change",e=>{metric=e.target.value;draw()});
  return;
