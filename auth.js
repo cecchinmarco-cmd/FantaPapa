@@ -1185,6 +1185,18 @@ if(path==="/api/auth/press"){
  await db.prepare("INSERT INTO fp_press(season,day,phase,username,profile,body,status,created,updated) VALUES (?,?,?,?,'fantallenatore',?,'approved',?,?) ON CONFLICT(season,day,phase,username) DO UPDATE SET body=excluded.body,status='approved',updated=excluded.updated").bind(season,b.day,b.phase,username,b.body.trim(),now,now).run();
  return json({ok:true});
  }
+ if(b?.action==="admin-edit"){
+ if(!admin)return json({error:"Accesso riservato"},403);
+ if(!Number.isInteger(b.id)||typeof b.body!=="string"||!b.body.trim()||b.body.trim().length>1000||!Number.isFinite(b.updated))return json({error:"Dati non validi: massimo 1000 caratteri"},400);
+ const existing=await db.prepare("SELECT id,day,phase,updated FROM fp_press WHERE season=? AND id=?").bind(season,b.id).first();
+ if(!existing)return json({error:"Dichiarazione non trovata"},404);
+ const plan=await fpEditorialPlan(db),w=plan[existing.day]?.[existing.phase],now=Date.now();
+ const active=w?.mergedInto?plan[w.mergedInto]?.pre:w;
+ if(!active||now<active.opens||now>=active.closes)return json({error:"Edizione chiusa: dichiarazione in archivio"},409);
+ const result=await db.prepare("UPDATE fp_press SET body=?,updated=? WHERE season=? AND id=? AND updated=?").bind(b.body.trim(),now,season,b.id,b.updated).run();
+ if(!result.meta?.changes)return json({error:"Dichiarazione modificata nel frattempo: aggiorna la pagina"},409);
+ return json({ok:true});
+ }
  if(b?.action==="moderate"){
  if(!admin)return json({error:"Accesso riservato"},403);
  if(!Number.isInteger(b.id)||!["approved","rejected","pending"].includes(b.status))return json({error:"Dati non validi"},400);
