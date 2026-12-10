@@ -1000,6 +1000,19 @@ async function eventSchema(db){
  const pending=eventSeed.map((s,i)=>({day:i+1,events:Object.fromEntries(s.split(" ").map(t=>{const [id,v]=t.split(":");return [id,[...v].map(Number)]}))})).filter(r=>!seen.has(r.day));
  if(pending.length)await db.batch(pending.map(r=>db.prepare("INSERT OR IGNORE INTO fp_daily_events VALUES (?,?,?)").bind(r.day,JSON.stringify(r.events),Date.now())));
 }
+async function statisticsExportApi(req,db){
+ const u=await permissions(db,await session(req,db));if(u?.level!==3)return json({error:"Accesso riservato"},403);
+ if(req.method!=="GET")return json({error:"Metodo non consentito"},405);
+ const tables=await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('fp_roster_snapshot','fp_daily_stats','fp_daily_events')").all();
+ const present=new Set(tables.results.map(r=>r.name)),out={schema:"fantapapa-statistics-export-v1",exportedAt:new Date().toISOString(),tables:{}};
+ for(const name of ["fp_roster_snapshot","fp_daily_stats","fp_daily_events"]){
+  if(!present.has(name)){out.tables[name]=null;continue;}
+  const rows=await db.prepare(name==="fp_daily_events"?"SELECT day,payload,updated FROM fp_daily_events ORDER BY day":name==="fp_roster_snapshot"?"SELECT id,payload,updated FROM fp_roster_snapshot WHERE id=1":"SELECT id,payload,updated FROM fp_daily_stats WHERE id=1").all();
+  out.tables[name]=rows.results.map(r=>({...r,payload:JSON.parse(r.payload)}));
+ }
+ out.eventSeed=eventSeed.map((line,i)=>({day:i+1,events:Object.fromEntries(line.split(" ").map(t=>{const [id,v]=t.split(":");return [id,[...v].map(Number)]}))}));
+ return new Response(JSON.stringify(out,null,2),{headers:{"Content-Type":"application/json; charset=utf-8","Content-Disposition":'attachment; filename="FantaPapa-statistiche.json"',"Cache-Control":"no-store"}});
+}
 async function statisticsApi(req,db){const u=await permissions(db,await session(req,db));if(!u||!(u.level===3||u.views.includes("statistiche")))return json({error:"Non autorizzato"},403);if(req.method!=="GET")return json({error:"Metodo non consentito"},405);
 await db.batch([db.prepare("CREATE TABLE IF NOT EXISTS fp_roster_snapshot (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, updated INTEGER NOT NULL)"),db.prepare("CREATE TABLE IF NOT EXISTS fp_daily_stats (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, updated INTEGER NOT NULL)")]);
 const [r,d,e]=await Promise.all([db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first(),db.prepare("SELECT payload FROM fp_daily_stats WHERE id=1").first(),Promise.resolve({results:[]})]);if(!r)return json({players:[],through:null,eventThrough:0});const base=JSON.parse(r.payload),daily=d?JSON.parse(d.payload):null,map=new Map((daily?.players||[]).map(p=>[p.id,p.history])),events=new Map(eventSeed.map((line,i)=>[i+1,Object.fromEntries(line.split(" ").map(t=>{const [id,v]=t.split(":");return [id,[...v].map(Number)]}))]));try{await eventSchema(db);const stored=await db.prepare("SELECT day,payload FROM fp_daily_events ORDER BY day").all();for(const row of stored.results){const payload=JSON.parse(row.payload);if(row.day>eventSeed.length)events.set(row.day,payload);}}catch{/* historical source remains available even if event migration fails */}let eventThrough=0;while(events.has(eventThrough+1))eventThrough++;const through=Math.max(eventSeed.length,daily?completedStatsThrough(daily):11);eventThrough=Math.min(eventThrough,through);return json({through,eventThrough,players:base.players.map(p=>({id:p.id,name:p.name,owner:p.owner,role:p.role,team:p.team,goals:p.goals,assists:p.assists,conceded:p.conceded,fm:p.fm,history:map.get(p.id)?.slice(0,through)||null,events:Array.from({length:eventThrough},(_,i)=>events.get(i+1)[p.id]||[0,0,0])}))})}
@@ -1398,6 +1411,7 @@ if(path==="/api/auth/gazette-ai"){
 if(path==='/api/auth/hall')return await hallApi(req,db);
 if(path==='/api/auth/scout')return await fpScoutApi(req,db);
 if(path==='/api/auth/stats/excel')return await voteExcelApi(req,db);
+if(path==='/api/auth/statistics/export')return await statisticsExportApi(req,db);
 if(path==='/api/auth/statistics')return await statisticsApi(req,db);
 if(path==='/api/auth/what-if')return await whatIfApi(req,db);
 if(path==='/api/auth/league-ledger')return await fpLeagueLedgerApi(req,db);
