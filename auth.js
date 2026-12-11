@@ -806,6 +806,12 @@ async function fpRoundCycle(req,env){
  if(detail!=="1"&&detail!=="players")return json({day,phase:"forecast",kickoff});
  if(!fpSimAccess(u))return json({error:"Pronostico non autorizzato"},403);
  const roster=input.roster.map(p=>({...p,id:String(p.id),real:false,known:false})),profiles=fpForecastProfiles(input.daily,day,roster),forms={};
+ await Promise.all([fpAvailabilitySchema(db),fpAutoAvailabilitySchema(db),fpGazzettaSchema(db)]);
+ const rd=day+11,[imp,gaz,auto,manual]=await db.batch([db.prepare("SELECT updated FROM fp_gazzetta_import WHERE day=?").bind(rd),db.prepare("SELECT player_id,status FROM fp_gazzetta_availability WHERE day=?").bind(rd),db.prepare("SELECT player_id,status FROM fp_auto_availability WHERE day=?").bind(rd),db.prepare("SELECT player_id,status FROM fp_player_availability WHERE day=?").bind(rd)]);
+ const availability=new Map((imp.results.length?gaz.results:auto.results).map(p=>[String(p.player_id),p.status]));
+ for(const p of manual.results)availability.set(String(p.player_id),p.status);
+ for(const [id,q] of profiles){const status=availability.get(id);if(status==="injured"||status==="suspended"){q.starter=0;q.sub=0;q.starterVote=0;q.subVote=0;}else if(status==="doubt"){q.starter*=.5;q.sub*=.5;}}
+
  if(detail==="players")return json({day,phase:"forecast",kickoff,players:roster.map(p=>{const q=profiles.get(p.id);return q?{id:p.id,mean:Math.round(q.mean*100)/100,starter:Math.round(q.starter*100)}:null;}).filter(Boolean)});
  for(const owner of fpSimFantaFixtures[day-1].flat().map(x=>x.toLowerCase())){
   const order={};for(const role of ["P","D","C","A"])order[role]=roster.filter(p=>p.owner===owner&&p.role===role).sort((a,b)=>{const x=profiles.get(a.id),y=profiles.get(b.id);return (y.mean*y.starter)-(x.mean*x.starter)||a.id.localeCompare(b.id)}).map(p=>p.id);
@@ -813,7 +819,7 @@ async function fpRoundCycle(req,env){
  }
  // The baseline contains only public roster information. Never cache private formation outputs.
  const own=typeof u.team==="string"?u.team.toLowerCase():null,actual=own&&input.owners[own]&&forms[own]?input.owners[own]:null;
- const key=JSON.stringify([day,roster.map(p=>{const q=profiles.get(p.id);return [p.id,p.owner,p.role,p.name,q.n,q.mean,q.starter,q.sub,q.votes]})]);
+ const key=JSON.stringify([day,roster.map(p=>{const q=profiles.get(p.id);return [p.id,p.owner,p.role,p.name,q.n,q.mean,q.starter,q.sub,q.votes,availability.get(p.id)||""]})]);
  const build=(match,selected)=>{
   const v=fpProbabilityEstimate(day,selected,roster,match,{objective:"win",preview:true},profiles);
   return {match,outcomes:v.outcomes,scores:v.scores,totals:v.totals,players:match.map((n,j)=>{
