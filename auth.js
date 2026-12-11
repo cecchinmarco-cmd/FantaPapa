@@ -1248,13 +1248,13 @@ if(path==="/api/auth/gazette-pdf"){
  }
  if(req.method!=="POST"||u.level!==3||req.headers.get("Origin")!==url.origin)return json({error:"Accesso riservato"},403);
  if(type==="extraordinary"&&(!Number.isInteger(previousDay)||previousDay<1||previousDay>=day))return json({error:"Indica la giornata precedente dell’edizione straordinaria"},400);
- const max=8*1024*1024;if(Number(req.headers.get("Content-Length"))>max)return json({error:"PDF troppo grande: massimo 8 MB"},413);
+ const max=25*1024*1024;if(Number(req.headers.get("Content-Length"))>max)return json({error:"PDF troppo grande: massimo 25 MB"},413);
  if((req.headers.get("Content-Type")||"").split(";")[0]!=="application/pdf")return json({error:"Seleziona un PDF"},400);
- const bytes=new Uint8Array(await req.arrayBuffer());if(bytes.length>max)return json({error:"PDF troppo grande: massimo 8 MB"},413);
+ const bytes=new Uint8Array(await req.arrayBuffer());if(bytes.length>max)return json({error:"PDF troppo grande: massimo 25 MB"},413);
  if(bytes.length<10||new TextDecoder().decode(bytes.slice(0,5))!=="%PDF-"||!new TextDecoder().decode(bytes.slice(-1024)).trimEnd().endsWith("%%EOF"))return json({error:"PDF non valido"},400);
  const title=(url.searchParams.get("title")||"").trim().slice(0,150),filename="PapaGazzetta-G"+(type==="extraordinary"?previousDay+"-":"")+day+"-"+({pre:"Vigilia",post:"Dopogara",extraordinary:"Straordinaria"}[type])+".pdf";
  if(await db.prepare("SELECT day FROM fp_gazette_pdf WHERE day=? AND type=?").bind(day,type).first())return json({error:"PDF originale già archiviato. Nessuna modifica effettuata."},409);
- const statements=[db.prepare("INSERT INTO fp_gazette_pdf VALUES (?,?,?,?,?,?,?)").bind(day,type,type==="extraordinary"?previousDay:0,title,filename,bytes.length,Date.now())];for(let i=0;i<bytes.length;i+=262144)statements.push(db.prepare("INSERT INTO fp_gazette_pdf_parts VALUES (?,?,?,?)").bind(day,type,i/262144,bytes.slice(i,i+262144).buffer));try{await db.batch(statements)}catch(e){if(await db.prepare("SELECT day FROM fp_gazette_pdf WHERE day=? AND type=?").bind(day,type).first())return json({error:"PDF originale già archiviato"},409);throw e;}return json({ok:true,filename});
+ const statements=[db.prepare("INSERT INTO fp_gazette_pdf VALUES (?,?,?,?,?,?,?)").bind(day,type,type==="extraordinary"?previousDay:0,title,filename,bytes.length,Date.now())];for(let i=0;i<bytes.length;i+=524288)statements.push(db.prepare("INSERT INTO fp_gazette_pdf_parts VALUES (?,?,?,?)").bind(day,type,i/524288,bytes.slice(i,i+524288).buffer));try{await db.batch(statements)}catch(e){if(await db.prepare("SELECT day FROM fp_gazette_pdf WHERE day=? AND type=?").bind(day,type).first())return json({error:"PDF originale già archiviato"},409);throw e;}return json({ok:true,filename});
 }
 // V244: read-only catalogue of published issues; never return working drafts.
 if(path==="/api/auth/gazette-archive"){
