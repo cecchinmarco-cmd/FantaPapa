@@ -1331,7 +1331,7 @@ function formationPdfLiveData(data){
   if(!live||!Object.keys(live).length)return [owner,entry];
   const votes={...pr.votes},presences={...pr.presences},events={...pr.events},liveIds=[];
   for(const [id,p] of Object.entries(live)){
-   if(Object.prototype.hasOwnProperty.call(presences,id))continue;
+   if(Number.isFinite(votes[id]))continue;
    if(Number.isFinite(p.fv))votes[id]=p.fv;
    if(p.presence)presences[id]=p.presence;
    if(p.events)events[id]=Array.isArray(p.events)?{goals:p.events[0],assists:p.events[1],conceded:p.events[2]}:p.events;
