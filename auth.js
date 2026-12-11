@@ -1248,6 +1248,21 @@ if(path==="/api/auth/gazette-pdf"){
  }
  if(req.method!=="POST"||u.level!==3||req.headers.get("Origin")!==url.origin)return json({error:"Accesso riservato"},403);
  if(type==="extraordinary"&&(!Number.isInteger(previousDay)||previousDay<1||previousDay>=day))return json({error:"Indica la giornata precedente dell’edizione straordinaria"},400);
+ const operation=url.searchParams.get("op");
+ if(operation){
+ const chunkSize=262144,maxSize=25*1024*1024,id=url.searchParams.get("id")||"",size=Number(url.searchParams.get("size")),part=Number(url.searchParams.get("part"));
+ if(!/^[a-f0-9-]{36}$/.test(id)||!Number.isInteger(size)||size<10||size>maxSize)return json({error:"Sessione di caricamento non valida"},400);
+ const total=Math.ceil(size/chunkSize);
+ await db.prepare("CREATE TABLE IF NOT EXISTS fp_gazette_upload(id TEXT PRIMARY KEY,day INTEGER,type TEXT,size INTEGER,created INTEGER)").run();
+ await db.prepare("CREATE TABLE IF NOT EXISTS fp_gazette_upload_parts(id TEXT,part INTEGER,body BLOB,PRIMARY KEY(id,part))").run();
+ const title=(url.searchParams.get("title")||"").trim().slice(0,150),filename="PapaGazzetta-G"+(type==="extraordinary"?previousDay+"-":"")+day+"-"+({pre:"Vigilia",post:"Dopogara",extraordinary:"Straordinaria"}[type])+".pdf";
+ if(await db.prepare("SELECT day FROM fp_gazette_pdf WHERE day=? AND type=?").bind(day,type).first())return json({error:"PDF originale già archiviato. Nessuna modifica effettuata."},409);
+ if(operation==="start"){await db.prepare("INSERT OR IGNORE INTO fp_gazette_upload VALUES (?,?,?,?,?)").bind(id,day,type,size,Date.now()).run();return json({ok:true});}
+ const upload=await db.prepare("SELECT * FROM fp_gazette_upload WHERE id=?").bind(id).first();if(!upload||upload.day!==day||upload.type!==type||upload.size!==size)return json({error:"Sessione di caricamento non trovata"},409);
+ if(operation==="part"){if(!Number.isInteger(part)||part<0||part>=total)return json({error:"Blocco non valido"},400);const expected=Math.min(chunkSize,size-part*chunkSize);if(Number(req.headers.get("Content-Length"))>expected)return json({error:"Blocco troppo grande"},413);const bytes=new Uint8Array(await req.arrayBuffer());if(bytes.length!==expected)return json({error:"Dimensione blocco non valida"},400);if(part===0&&new TextDecoder().decode(bytes.slice(0,5))!=="%PDF-")return json({error:"PDF non valido"},400);if(part===total-1&&expected>=5&&!new TextDecoder().decode(bytes.slice(-1024)).trimEnd().endsWith("%%EOF"))return json({error:"Fine PDF non valida"},400);await db.prepare("INSERT INTO fp_gazette_upload_parts VALUES (?,?,?) ON CONFLICT(id,part) DO UPDATE SET body=excluded.body").bind(id,part,bytes.buffer).run();return json({ok:true});}
+ if(operation==="finish"){const count=await db.prepare("SELECT COUNT(*) AS n,SUM(length(body)) AS bytes FROM fp_gazette_upload_parts WHERE id=?").bind(id).first();if(count.n!==total||count.bytes!==size)return json({error:"Caricamento incompleto"},409);await db.batch([db.prepare("INSERT INTO fp_gazette_pdf VALUES (?,?,?,?,?,?,?)").bind(day,type,type==="extraordinary"?previousDay:0,title,filename,size,Date.now()),db.prepare("INSERT INTO fp_gazette_pdf_parts SELECT ?,?,part,body FROM fp_gazette_upload_parts WHERE id=?").bind(day,type,id),db.prepare("DELETE FROM fp_gazette_upload_parts WHERE id=?").bind(id),db.prepare("DELETE FROM fp_gazette_upload WHERE id=?").bind(id)]);return json({ok:true,filename});}
+ return json({error:"Operazione non valida"},400);
+ }
  const max=25*1024*1024;if(Number(req.headers.get("Content-Length"))>max)return json({error:"PDF troppo grande: massimo 25 MB"},413);
  if((req.headers.get("Content-Type")||"").split(";")[0]!=="application/pdf")return json({error:"Seleziona un PDF"},400);
  const bytes=new Uint8Array(await req.arrayBuffer());if(bytes.length>max)return json({error:"PDF troppo grande: massimo 25 MB"},413);
