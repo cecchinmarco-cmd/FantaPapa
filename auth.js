@@ -576,7 +576,7 @@ async function penaltyReviewApi(req,db){
 }
 // Provisional rows cannot become official merely because a real match has begun.
 function fpLivePlayer(daily,serieDay,id,official){
- if(Array.isArray(official)||completedStatsThrough(daily)>=serieDay)return null;
+ if((Array.isArray(official)&&Number.isFinite(official[2]))||completedStatsThrough(daily)>=serieDay)return null;
  const x=daily?.liveVotes?.[serieDay]?.players?.[String(id)];
  if(!x||!["T","S"].includes(x.presence))return null;
  return x;
@@ -586,11 +586,11 @@ function fpLiveProjection(p,votes,daily,serieDay){
  for(const id of Object.values(p.order||{}).flat().map(String)){
   const real=votes[id],x=fpLivePlayer(daily,serieDay,id,real);
   if(x)livePlayers[id]=x;
-  snapshot[id]=Array.isArray(real)?real:x?[x.presence,null,x.fv]:["-",null,null];
+  snapshot[id]=x&&Number.isFinite(x.fv)?[x.presence,null,x.fv]:real;
  }
  if(!Object.keys(livePlayers).length)return null;
  const q=calculateSheetProgressCore(p,snapshot);
- return {players:livePlayers,total:q.finalTotal,ids:q.finalIds||[],module:q.module??null,updated:Math.max(...Object.values(livePlayers).map(x=>x.updated||0))};
+ return {players:livePlayers,total:q.finalTotal,ids:q.finalIds||[],initialIds:q.initialIds||[],reserveIds:q.reserveIds||[],presences:Object.fromEntries(Object.entries(snapshot).filter(([id,v])=>Array.isArray(v)).map(([id,v])=>[id,v[0]])),module:q.module??null,updated:Math.max(...Object.values(livePlayers).map(x=>x.updated||0))};
 }
 async function formationProgressApi(req,db){
  const u=await permissions(db,await session(req,db));if(!u||!u.views.includes("calendario")||req.method!=="GET")return json({error:"Non autorizzato"},403);
