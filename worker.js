@@ -1,6 +1,14 @@
 import {auth,fpGazetteScheduled} from "./auth.js";
 export default {async scheduled(event,env,ctx){ctx.waitUntil(fpGazetteScheduled(env).catch(e=>console.error("PapaGazzetta scheduler",e)));},async fetch(request,env){
  const path=new URL(request.url).pathname;
+if(["/apple-touch-icon.png","/apple-touch-icon-precomposed.png","/favicon.ico","/favicon.png","/fantapapa-share.png"].includes(path)){
+ const size=path==="/favicon.ico"||path==="/favicon.png"?32:path==="/fantapapa-share.png"?512:180;
+ const bytes=fpBrandPng(size);
+ let body=bytes,type="image/png";
+ if(path==="/favicon.ico"){body=new Uint8Array(22+bytes.length);const v=new DataView(body.buffer);v.setUint16(2,1,true);v.setUint16(4,1,true);body[6]=size;body[7]=size;v.setUint16(10,1,true);v.setUint16(12,32,true);v.setUint32(14,bytes.length,true);v.setUint32(18,22,true);body.set(bytes,22);type="image/x-icon";}
+ return new Response(body,{headers:{"Content-Type":type,"Cache-Control":"public,max-age=86400","X-Content-Type-Options":"nosniff"}});
+}
+
  if(path.startsWith("/api/auth/"))return auth(request,env,path);
  // Return the browser-generated PDF with a real filename; no storage or database writes.
  if(path==="/api/pdf-download" && request.method==="POST"){
@@ -59,3 +67,15 @@ export default {async scheduled(event,env,ctx){ctx.waitUntil(fpGazetteScheduled(
  }
  return env.ASSETS.fetch(request);
 }};
+function fpBrandPng(size){
+ const glyphs={F:["11111","10000","10000","11110","10000","10000","10000"],a:["00000","01110","00001","01111","10001","10001","01111"],n:["00000","10110","11001","10001","10001","10001","10001"],t:["00100","00100","11111","00100","00100","00100","00011"],P:["11110","10001","10001","11110","10000","10000","10000"],p:["00000","11110","10001","10001","11110","10000","10000"]};
+ const raw=new Uint8Array(size*(1+size*3));const set=(x,y,c)=>{if(x<0||y<0||x>=size||y>=size)return;raw.set(c,y*(1+size*3)+1+x*3)};
+ const fill=(x,y,w,h,c)=>{for(let j=y;j<y+h;j++)for(let i=x;i<x+w;i++)set(i,j,c)};
+ const white=[255,255,255],gold=[242,212,119],green=[16,60,48];fill(0,0,size,size,green);
+ function word(str,scale,y,color){let x=Math.floor((size-(str.length*6-1)*scale)/2);for(const char of str){const g=glyphs[char];if(g)g.forEach((row,j)=>[...row].forEach((v,i)=>{if(v==="1")fill(x+i*scale,y+j*scale,scale,scale,color)}));x+=6*scale;}}
+ if(size<=32){word("F",3,5,gold)}else{word("F",Math.floor(size/18),Math.floor(size*.16),gold);word("FantaPapa",Math.max(1,Math.floor(size/61)),Math.floor(size*.69),white);}
+ const u32=n=>Uint8Array.of(n>>>24,n>>>16&255,n>>>8&255,n&255),join=parts=>{const out=new Uint8Array(parts.reduce((a,b)=>a+b.length,0));let at=0;for(const p of parts){out.set(p,at);at+=p.length}return out};
+ const chunk=(name,data)=>{const t=new TextEncoder().encode(name);let crc=0xffffffff;for(const b of join([t,data])){crc^=b;for(let i=0;i<8;i++)crc=(crc>>>1)^((crc&1)?0xedb88320:0)}return join([u32(data.length),t,data,u32((crc^0xffffffff)>>>0)])};
+ let a=1,b=0;for(const v of raw){a=(a+v)%65521;b=(b+a)%65521}const blocks=[Uint8Array.of(0x78,0x01)];for(let i=0;i<raw.length;i+=65535){const len=Math.min(65535,raw.length-i),inv=65535-len;blocks.push(Uint8Array.of(i+len===raw.length?1:0,len&255,len>>>8,inv&255,inv>>>8),raw.subarray(i,i+len))}blocks.push(u32((b<<16)|a));
+ return join([Uint8Array.of(137,80,78,71,13,10,26,10),chunk("IHDR",join([u32(size),u32(size),Uint8Array.of(8,2,0,0,0)])),chunk("IDAT",join(blocks)),chunk("IEND",new Uint8Array())]);
+}
