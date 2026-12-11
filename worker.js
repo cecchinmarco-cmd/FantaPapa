@@ -6,7 +6,7 @@ if(["/apple-touch-icon.png","/apple-touch-icon-precomposed.png","/favicon.ico","
  const bytes=fpBrandPng(size);
  let body=bytes,type="image/png";
  if(path==="/favicon.ico"){body=new Uint8Array(22+bytes.length);const v=new DataView(body.buffer);v.setUint16(2,1,true);v.setUint16(4,1,true);body[6]=size;body[7]=size;v.setUint16(10,1,true);v.setUint16(12,32,true);v.setUint32(14,bytes.length,true);v.setUint32(18,22,true);body.set(bytes,22);type="image/x-icon";}
- return new Response(body,{headers:{"Content-Type":type,"Cache-Control":"public,max-age=86400","X-Content-Type-Options":"nosniff"}});
+ return new Response(body,{headers:{"Content-Type":type,"Cache-Control":"public,max-age=300","X-Content-Type-Options":"nosniff"}});
 }
 
  if(path.startsWith("/api/auth/"))return auth(request,env,path);
@@ -73,7 +73,8 @@ function fpBrandPng(size){
  const fill=(x,y,w,h,c)=>{for(let j=y;j<y+h;j++)for(let i=x;i<x+w;i++)set(i,j,c)};
  const white=[255,255,255],gold=[242,212,119],green=[16,60,48];fill(0,0,size,size,green);
  function word(str,scale,y,color){let x=Math.floor((size-(str.length*6-1)*scale)/2);for(const char of str){const g=glyphs[char];if(g)g.forEach((row,j)=>[...row].forEach((v,i)=>{if(v==="1")fill(x+i*scale,y+j*scale,scale,scale,color)}));x+=6*scale;}}
- if(size<=32){word("F",3,5,gold)}else{word("F",Math.floor(size/18),Math.floor(size*.16),gold);word("FantaPapa",Math.max(1,Math.floor(size/61)),Math.floor(size*.69),white);}
+ const border=[135,168,153]; const box=Math.round(size*(size<=32?.78:.48)),left=Math.floor((size-box)/2),top=Math.floor(size*(size<=32?.11:.11)),stroke=Math.max(1,Math.round(size*.012)),rad=Math.max(2,Math.round(box*.23));for(let y=top;y<top+box;y++)for(let x=left;x<left+box;x++){const dx=Math.max(left+rad-x,0,x-(left+box-rad-1)),dy=Math.max(top+rad-y,0,y-(top+box-rad-1));const d=Math.sqrt(dx*dx+dy*dy);if(d<=rad&&(d>=rad-stroke||((x-left<stroke||left+box-1-x<stroke)&&dy===0)||((y-top<stroke||top+box-1-y<stroke)&&dx===0)))set(x,y,border);}
+ const scale=Math.max(1,Math.floor(box/10));word("F",scale,top+Math.floor((box-7*scale)/2),gold);if(size>32)word("FantaPapa",Math.max(1,Math.floor(size/60)),Math.floor(size*.70),white);
  const u32=n=>Uint8Array.of(n>>>24,n>>>16&255,n>>>8&255,n&255),join=parts=>{const out=new Uint8Array(parts.reduce((a,b)=>a+b.length,0));let at=0;for(const p of parts){out.set(p,at);at+=p.length}return out};
  const chunk=(name,data)=>{const t=new TextEncoder().encode(name);let crc=0xffffffff;for(const b of join([t,data])){crc^=b;for(let i=0;i<8;i++)crc=(crc>>>1)^((crc&1)?0xedb88320:0)}return join([u32(data.length),t,data,u32((crc^0xffffffff)>>>0)])};
  let a=1,b=0;for(const v of raw){a=(a+v)%65521;b=(b+a)%65521}const blocks=[Uint8Array.of(0x78,0x01)];for(let i=0;i<raw.length;i+=65535){const len=Math.min(65535,raw.length-i),inv=65535-len;blocks.push(Uint8Array.of(i+len===raw.length?1:0,len&255,len>>>8,inv&255,inv>>>8),raw.subarray(i,i+len))}blocks.push(u32((b<<16)|a));
