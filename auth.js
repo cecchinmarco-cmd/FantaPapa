@@ -1235,6 +1235,27 @@ if(path==="/api/auth/press"){
  await db.prepare("INSERT INTO fp_press(season,day,phase,username,profile,body,status,created,updated) VALUES (?,?,?,?,?,?,'pending',?,?) ON CONFLICT(season,day,phase,username) DO UPDATE SET body=excluded.body,status='pending',updated=excluded.updated").bind(season,b.day,b.phase,u.username,u.team?"fantallenatore":"spettatore",b.body.trim(),now,now).run();
  return json({ok:true});
 }
+// Original external PDF editions: independent of editorial drafts, preserved byte for byte.
+if(path==="/api/auth/gazette-pdf"){
+ const u=await permissions(db,await session(req,db));if(!u||!(u.level===3||(u.views.includes("calendario")&&u.views.includes("classifica"))))return json({error:"Non autorizzato"},403);
+ const url=new URL(req.url),day=Number(url.searchParams.get("day")),type=url.searchParams.get("type"),previousDay=Number(url.searchParams.get("previousDay")||0),limit=u.level===3?21:Math.min(21,Number(u.throughDay)||0);
+ if(!Number.isInteger(day)||day<1||day>21||!["pre","post","extraordinary"].includes(type)||(type==="post"?day>limit:day>limit+1))return json({error:"Edizione non disponibile"},404);
+ await db.batch([db.prepare("CREATE TABLE IF NOT EXISTS fp_gazette_pdf(day INTEGER NOT NULL,type TEXT NOT NULL,previous_day INTEGER NOT NULL,title TEXT NOT NULL,filename TEXT NOT NULL,size INTEGER NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(day,type))"),db.prepare("CREATE TABLE IF NOT EXISTS fp_gazette_pdf_parts(day INTEGER NOT NULL,type TEXT NOT NULL,part INTEGER NOT NULL,body BLOB NOT NULL,PRIMARY KEY(day,type,part))")]);
+ if(req.method==="GET"){
+ const meta=await db.prepare("SELECT filename,size FROM fp_gazette_pdf WHERE day=? AND type=?").bind(day,type).first();if(!meta)return json({error:"PDF non trovato"},404);
+ const rows=await db.prepare("SELECT body FROM fp_gazette_pdf_parts WHERE day=? AND type=? ORDER BY part").bind(day,type).all();const out=new Uint8Array(meta.size);let offset=0;for(const row of rows.results){const bytes=new Uint8Array(row.body);out.set(bytes,offset);offset+=bytes.length;}if(offset!==meta.size)return json({error:"PDF incompleto"},500);
+ return new Response(out,{headers:{"Content-Type":"application/pdf","Content-Disposition":"inline; filename=\""+meta.filename+"\"","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"sandbox; default-src 'none'"}});
+ }
+ if(req.method!=="POST"||u.level!==3||req.headers.get("Origin")!==url.origin)return json({error:"Accesso riservato"},403);
+ if(type==="extraordinary"&&(!Number.isInteger(previousDay)||previousDay<1||previousDay>=day))return json({error:"Indica la giornata precedente dell’edizione straordinaria"},400);
+ const max=8*1024*1024;if(Number(req.headers.get("Content-Length"))>max)return json({error:"PDF troppo grande: massimo 8 MB"},413);
+ if((req.headers.get("Content-Type")||"").split(";")[0]!=="application/pdf")return json({error:"Seleziona un PDF"},400);
+ const bytes=new Uint8Array(await req.arrayBuffer());if(bytes.length>max)return json({error:"PDF troppo grande: massimo 8 MB"},413);
+ if(bytes.length<10||new TextDecoder().decode(bytes.slice(0,5))!=="%PDF-"||!new TextDecoder().decode(bytes.slice(-1024)).trimEnd().endsWith("%%EOF"))return json({error:"PDF non valido"},400);
+ const title=(url.searchParams.get("title")||"").trim().slice(0,150),filename="PapaGazzetta-G"+(type==="extraordinary"?previousDay+"-":"")+day+"-"+({pre:"Vigilia",post:"Dopogara",extraordinary:"Straordinaria"}[type])+".pdf";
+ if(await db.prepare("SELECT day FROM fp_gazette_pdf WHERE day=? AND type=?").bind(day,type).first())return json({error:"PDF originale già archiviato. Nessuna modifica effettuata."},409);
+ const statements=[db.prepare("INSERT INTO fp_gazette_pdf VALUES (?,?,?,?,?,?,?)").bind(day,type,type==="extraordinary"?previousDay:0,title,filename,bytes.length,Date.now())];for(let i=0;i<bytes.length;i+=262144)statements.push(db.prepare("INSERT INTO fp_gazette_pdf_parts VALUES (?,?,?,?)").bind(day,type,i/262144,bytes.slice(i,i+262144).buffer));try{await db.batch(statements)}catch(e){if(await db.prepare("SELECT day FROM fp_gazette_pdf WHERE day=? AND type=?").bind(day,type).first())return json({error:"PDF originale già archiviato"},409);throw e;}return json({ok:true,filename});
+}
 // V244: read-only catalogue of published issues; never return working drafts.
 if(path==="/api/auth/gazette-archive"){
  const u=await permissions(db,await session(req,db));if(!u||!(u.level===3||(u.views.includes("calendario")&&u.views.includes("classifica"))))return json({error:"Non autorizzato"},403);
@@ -1255,6 +1276,10 @@ if(path==="/api/auth/gazette-archive"){
  db.prepare("SELECT day FROM fp_results WHERE confirmed=1 AND day<=? GROUP BY day HAVING COUNT(*)=4 ORDER BY day DESC LIMIT 1").bind(limit).first(),
  db.prepare("SELECT day,kickoff FROM fp_deadlines WHERE day BETWEEN 1 AND 21 ORDER BY day").all()]);
  const issues=[...pre.results.map(x=>({...x,phase:"pre",type:x.previousDay?"extraordinary":"pre"})),...post.results.map(x=>({...x,phase:"post",type:"post"}))].map(x=>({...x,publishedAt:Number(x.publishedAt)||x.updated})).sort((a,b)=>b.publishedAt-a.publishedAt);
+ await db.prepare("CREATE TABLE IF NOT EXISTS fp_gazette_pdf(day INTEGER NOT NULL,type TEXT NOT NULL,previous_day INTEGER NOT NULL,title TEXT NOT NULL,filename TEXT NOT NULL,size INTEGER NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(day,type))").run();
+ const originals=await db.prepare("SELECT day,type,previous_day AS previousDay,title,filename,size,created FROM fp_gazette_pdf WHERE (type='post' AND day<=?) OR (type<>'post' AND day<=?)").bind(limit,limit+1).all();
+ issues.push(...originals.results.map(x=>({...x,phase:x.type==="post"?"post":"pre",publishedAt:x.created,originalPdf:true})));issues.sort((a,b)=>b.day-a.day||b.publishedAt-a.publishedAt);
+
  const windows=await fpEditorialPlan(db),last=confirmed?.day||0,nextDay=Math.min(21,last+1);
  return json({season:"2026/27",issues,last,nextDay,windows,deadlines:deadlines.results,serverNow:Date.now()});
 }
