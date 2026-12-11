@@ -1,0 +1,38 @@
+<!doctype html><html lang="it"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js; img-src blob: data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"><meta name="referrer" content="no-referrer"><script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js" crossorigin="anonymous"></script></head><body><script>
+"use strict";
+const reply=(data,transfer=[])=>parent.postMessage({fpArchiveOptimizer:true,...data},"*",transfer);
+addEventListener("message",async event=>{
+ if(event.source!==parent||event.data?.type!=="fpArchiveOptimize"||!(event.data.buffer instanceof ArrayBuffer))return;
+ const id=event.data.id,original=new Uint8Array(event.data.buffer);
+ try{
+ const lib=window.PDFLib;if(!lib)throw Error("Motore PDF non disponibile");
+ const {PDFDocument,PDFRawStream,PDFName,PDFNumber,PDFArray,decodePDFRawStream}=lib;
+ const N=PDFName.of,doc=await PDFDocument.load(original,{updateMetadata:false,throwOnInvalidObject:true});
+ const ctx=doc.context,objects=ctx.enumerateIndirectObjects(),count=doc.getPageCount();let changed=0,checked=0;
+ const candidates=objects.filter(([ref,obj])=>obj instanceof PDFRawStream&&obj.dict.lookup(N("Subtype"))===N("Image")&&obj.getContents().length>24000);
+ for(const [ref,obj] of candidates){
+  checked++;reply({id,progress:Math.round(checked/Math.max(1,candidates.length)*90)});
+  try{
+   const d=obj.dict;if(["SMask","Mask","ImageMask","Decode","DecodeParms","Alternates","SMaskInData"].some(key=>d.has(N(key))))continue;
+   const color=d.lookup(N("ColorSpace")),rgb=color===N("DeviceRGB"),gray=color===N("DeviceGray");if(!rgb&&!gray)continue;
+   const number=key=>{const v=d.lookup(N(key));return v instanceof PDFNumber?v.asNumber():0},w=number("Width"),h=number("Height");
+   if(number("BitsPerComponent")!==8||w<1||h<1||w*h>16000000)continue;
+   const filter=d.lookup(N("Filter")),filters=filter instanceof PDFArray?Array.from({length:filter.size()},(_,i)=>filter.lookup(i).toString()):[String(filter||"")];
+   const canvas=document.createElement("canvas"),scale=Math.min(1,1450/Math.max(w,h));canvas.width=Math.max(1,Math.round(w*scale));canvas.height=Math.max(1,Math.round(h*scale));const c=canvas.getContext("2d",{alpha:false});if(!c)continue;
+   if(filters.length===1&&filters[0]==="/DCTDecode"){
+    const url=URL.createObjectURL(new Blob([obj.getContents()],{type:"image/jpeg"}));try{const im=new Image();im.src=url;await im.decode();c.drawImage(im,0,0,canvas.width,canvas.height);}finally{URL.revokeObjectURL(url)}
+   }else if(filters.every(f=>["/FlateDecode","/ASCII85Decode","/ASCIIHexDecode","/RunLengthDecode","/LZWDecode"].includes(f))){
+    const raw=decodePDFRawStream(obj).decode(),channels=rgb?3:1;if(raw.length!==w*h*channels){canvas.width=canvas.height=1;continue;}
+    const source=document.createElement("canvas");source.width=w;source.height=h;const sc=source.getContext("2d",{alpha:false}),rgba=sc.createImageData(w,h);for(let i=0,j=0;i<raw.length;i+=channels,j+=4){rgba.data[j]=raw[i];rgba.data[j+1]=rgb?raw[i+1]:raw[i];rgba.data[j+2]=rgb?raw[i+2]:raw[i];rgba.data[j+3]=255;}sc.putImageData(rgba,0,0);c.drawImage(source,0,0,canvas.width,canvas.height);source.width=source.height=1;
+   }else{canvas.width=canvas.height=1;continue;}
+   const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",.78));if(!blob){canvas.width=canvas.height=1;continue;}const jpeg=new Uint8Array(await blob.arrayBuffer());if(jpeg.length<obj.getContents().length*.85){const nd=d.clone(ctx);nd.set(N("Width"),PDFNumber.of(canvas.width));nd.set(N("Height"),PDFNumber.of(canvas.height));nd.set(N("ColorSpace"),N("DeviceRGB"));nd.set(N("BitsPerComponent"),PDFNumber.of(8));nd.set(N("Filter"),N("DCTDecode"));nd.set(N("Length"),PDFNumber.of(jpeg.length));ctx.assign(ref,PDFRawStream.of(nd,jpeg));changed++;}canvas.width=canvas.height=1;
+  }catch{ /* Unsupported images stay unchanged. */ }
+ }
+ if(!changed){reply({id,unchanged:true});return;}
+ const result=await doc.save({useObjectStreams:true,addDefaultPage:false,updateFieldAppearances:false});
+ if(result.length>=original.length){reply({id,unchanged:true});return;}
+ const check=await PDFDocument.load(result,{updateMetadata:false,throwOnInvalidObject:true});if(check.getPageCount()!==count)throw Error("Numero pagine non corrispondente");
+ reply({id,buffer:result.buffer,changed,pages:count},[result.buffer]);
+ }catch(e){reply({id,error:String(e.message||e)});}
+});
+</script></body></html>
