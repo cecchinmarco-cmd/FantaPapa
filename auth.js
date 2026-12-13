@@ -145,9 +145,9 @@ async function voteExcelApi(req,db){
  if(live){
   const result={day,teams,matched:matched.length,unmatched,ambiguous,unresolved,complete:false,verifiedMatches:0,live:true};
   if(b.preview!==false)return json({...result,preview:true});
-  const stamp=Date.now(),previous=current.liveVotes?.[day],latest={...(previous?.players||{})};
+  const stamp=Date.now(),previous=current.liveVotes?.[day],latest={...(previous?.players||{})};const importedFinished=b.matchesFinished===true?teams:[];
   for(const {p,r,z} of matched)if(r.team===z.team&&["T","S","-"].includes(z.p))latest[String(p.id)]={presence:z.p,fv:p.history[day-1]?.[2]??null,events:eventMap[String(p.id)],updated:stamp};
-  const saved={...current,liveVotes:{...(current.liveVotes||{}),[day]:{updated:stamp,players:latest,teams:[...new Set([...(previous?.teams||[]),...teams])],uncertain:[...new Set([...(previous?.uncertain||[]),...unmatched,...ambiguous])].filter(name=>!matched.some(({r})=>r.name===name))}}},payload=JSON.stringify(saved);
+  const saved={...current,liveVotes:{...(current.liveVotes||{}),[day]:{updated:stamp,players:latest,teams:[...new Set([...(previous?.teams||[]),...teams])],finishedTeams:[...new Set([...(previous?.finishedTeams||[]),...importedFinished])],uncertain:[...new Set([...(previous?.uncertain||[]),...unmatched,...ambiguous])].filter(name=>!matched.some(({r})=>r.name===name))}}},payload=JSON.stringify(saved);
   const writes=await db.batch([db.prepare("UPDATE fp_daily_stats SET payload=?,updated=? WHERE id=1 AND payload=?").bind(payload,stamp,d.payload),db.prepare("INSERT INTO fp_audit(actor,action,detail,created) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM fp_daily_stats WHERE id=1 AND payload=?)").bind(u.username,"excel_live_snapshot",JSON.stringify(result),stamp,payload)]);
   if(!writes[0].meta?.changes)return json({error:"Dati modificati nel frattempo: ripetere l’anteprima"},409);
   return json({...result,ok:true,updated:stamp});
@@ -603,7 +603,7 @@ async function formationProgressApi(req,db,env){
  if(before){for(const x of forms.results)if(u.level===3||u.collaborator||x.owner===u.username)progress[x.owner]=empty;return json({progress})}
  if(!cutoff)return json({progress});
  const d=await db.prepare("SELECT payload FROM fp_daily_stats WHERE id=1").first(),daily=d?JSON.parse(d.payload):null,map=new Map((daily?.players||[]).map(p=>[String(p.id),p.history?.[day+10]]));
- const rr=await db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first();if(rr&&daily){const roster=JSON.parse(rr.payload).players;fpFillAcquiredAbsences(day,daily,roster,map);if(env&&completedStatsThrough(daily)<day+11){const state=await fpRoundFinished(env,day,cutoff.kickoff);for(const [id,q] of fpLiveClosedStatuses(day,daily,roster,new Set(state.finishedTeams||[])))if(!Array.isArray(map.get(id)))map.set(id,q);}}
+ const rr=await db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first();if(rr&&daily){const roster=JSON.parse(rr.payload).players;fpFillAcquiredAbsences(day,daily,roster,map);if(env&&completedStatsThrough(daily)<day+11){const state=await fpRoundFinished(env,day,cutoff.kickoff);for(const [id,q] of fpLiveClosedStatuses(day,daily,roster,new Set([...(state.finishedTeams||[]),...fpImportedFinishedTeams(day,daily,roster)])))if(!Array.isArray(map.get(id)))map.set(id,q);}}
  let matchEvents={};
  if(day+11===13&&daily&&!daily.imports?.g13ExcelDirect){const rr=await db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first();if(rr)matchEvents=g13PdfEvents(JSON.parse(rr.payload),daily);for(const imp of Object.values(daily.imports||{})){if(!Array.isArray(imp?.matched)||!String(imp.source||"").startsWith("players_stats-"))continue;for(const m of imp.matched){if(m.events&&(matchEvents[String(m.id)]===undefined||imp.source==="players_stats-2(2).xlsx"))matchEvents[String(m.id)]=normalizePdfEvents(m.events)}}}
  try{await eventSchema(db);const er=await db.prepare("SELECT payload FROM fp_daily_events WHERE day=?").bind(day+11).first();if(er){for(const [id,e] of Object.entries(JSON.parse(er.payload)))matchEvents[id]={...matchEvents[id],...normalizePdfEvents(e)}}}catch{}
@@ -696,6 +696,16 @@ function fpSimulationRealMatches(day,fixtures,roster,history,records,fingerprint
   return roster.some(p=>pair.includes(p.team)&&Array.isArray(history.get(String(p.id))))?[i]:[];
  }));
 }
+function fpImportedFinishedTeams(day,daily,roster){
+ const live=daily?.liveVotes?.[day+11],out=new Set(live?.finishedTeams||[]);
+ // Legacy snapshots came from the ordinary post-match import workflow.
+ // Infer coverage only for a paired fixture with recorded numeric votes on both sides.
+ if(live&&!Array.isArray(live.finishedTeams)){
+  const voted=new Set(roster.filter(p=>Number.isFinite(live.players?.[String(p.id)]?.fv)).map(p=>p.team));
+  for(const pair of fpSimSerieFixtures[day-1]||[])if(pair.every(t=>voted.has(t)))for(const t of pair)out.add(t);
+ }
+ return out;
+}
 function fpLiveClosedStatuses(day,daily,roster,finishedTeams){
  const live=daily?.liveVotes?.[day+11],snapshots=live?.players||{},coverage=new Set(live?.teams||[]),uncertain=new Set(live?.uncertain||[]),out=new Map();
  // Older LIVE imports did not retain team coverage or non-entrants.
@@ -704,7 +714,7 @@ function fpLiveClosedStatuses(day,daily,roster,finishedTeams){
   if(x&&["T","S","-"].includes(x.presence)){out.set(id,[x.presence,null,x.presence==="-"?null:x.fv??null]);continue;}
   // A legacy snapshot without a row is not evidence that the player did not enter.
   // Only a new import with explicit matching/coverage can establish the absence.
-  if(Array.isArray(live?.teams)&&coverage.has(p.team)&&!uncertain.has(p.name)&&!uncertain.has(id))out.set(id,["-",null,null]);
+  if(coverage.has(p.team)&&!uncertain.has(p.name)&&!uncertain.has(id)&&(Array.isArray(live?.teams)||fpImportedFinishedTeams(day,daily,roster).has(p.team)))out.set(id,["-",null,null]);
  }
  return out;
 }
@@ -879,7 +889,7 @@ async function fpSimApi(req,db,env){
  fpFillAcquiredAbsences(day,input.daily,input.roster,input.history);
  let availability=fpSimulationAvailability(input,day);
  const fixtureState=availability.enabled&&env?await fpRoundFinished(env,day,input.deadline.kickoff):{finished:false,finishedTeams:[]};
- const finishedTeams=new Set(fixtureState.finishedTeams||[]),closedStatuses=fpLiveClosedStatuses(day,input.daily,input.roster,finishedTeams);
+ const finishedTeams=new Set([...(fixtureState.finishedTeams||[]),...fpImportedFinishedTeams(day,input.daily,input.roster)]),closedStatuses=fpLiveClosedStatuses(day,input.daily,input.roster,finishedTeams);
  if(fixtureState.finished)availability={enabled:false,reason:"In attesa di convalida"};
  if(req.method==="GET"&&new URL(req.url).searchParams.get("status")==="1")return json(availability);
  if(!availability.enabled)return json({error:availability.reason,simulationClosed:true},409);
