@@ -603,6 +603,7 @@ async function formationProgressApi(req,db){
  if(before){for(const x of forms.results)if(u.level===3||u.collaborator||x.owner===u.username)progress[x.owner]=empty;return json({progress})}
  if(!cutoff)return json({progress});
  const d=await db.prepare("SELECT payload FROM fp_daily_stats WHERE id=1").first(),daily=d?JSON.parse(d.payload):null,map=new Map((daily?.players||[]).map(p=>[String(p.id),p.history?.[day+10]]));
+ const rr=await db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first();if(rr&&daily)fpFillAcquiredAbsences(day,daily,JSON.parse(rr.payload).players,map);
  let matchEvents={};
  if(day+11===13&&daily&&!daily.imports?.g13ExcelDirect){const rr=await db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first();if(rr)matchEvents=g13PdfEvents(JSON.parse(rr.payload),daily);for(const imp of Object.values(daily.imports||{})){if(!Array.isArray(imp?.matched)||!String(imp.source||"").startsWith("players_stats-"))continue;for(const m of imp.matched){if(m.events&&(matchEvents[String(m.id)]===undefined||imp.source==="players_stats-2(2).xlsx"))matchEvents[String(m.id)]=normalizePdfEvents(m.events)}}}
  try{await eventSchema(db);const er=await db.prepare("SELECT payload FROM fp_daily_events WHERE day=?").bind(day+11).first();if(er){for(const [id,e] of Object.entries(JSON.parse(er.payload)))matchEvents[id]={...matchEvents[id],...normalizePdfEvents(e)}}}catch{}
@@ -694,6 +695,13 @@ function fpSimulationRealMatches(day,fixtures,roster,history,records,fingerprint
   if(day===2&&(pair.includes("MIL")||pair.includes("ATA")))return [];
   return roster.some(p=>pair.includes(p.team)&&Array.isArray(history.get(String(p.id))))?[i]:[];
  }));
+}
+function fpFillAcquiredAbsences(day,daily,roster,history){
+ const direct=daily?.imports?.["g"+(day+11)+"ExcelDirect"];
+ if(direct?.real===false)return;
+ const teams=new Set(direct?.teams||[]);
+ const uncertain=new Set([...(direct?.unmatched||[]),...(direct?.ambiguous||[])].map(String));
+ for(const p of roster){const id=String(p.id);if(!Array.isArray(history.get(id))&&teams.has(p.team)&&!uncertain.has(p.name)&&!uncertain.has(id))history.set(id,["-",null,null]);}
 }
 function fpRealVotesComplete(input,day){
  if(completedStatsThrough(input.daily)>=day+11)return true;
@@ -851,6 +859,7 @@ async function fpSimApi(req,db,env){
  const u=await permissions(db,await session(req,db));if(!fpSimAccess(u))return json({error:"Simulatore non autorizzato"},403);
  const day=Number(new URL(req.url).searchParams.get("day"));if(!Number.isInteger(day)||day<1||day>21)return json({error:"Giornata non valida"},400);
  const input=await fpRoundInputs(db,day);
+ fpFillAcquiredAbsences(day,input.daily,input.roster,input.history);
  let availability=fpSimulationAvailability(input,day);
  if(availability.enabled&&env&&(await fpRoundFinished(env,day,input.deadline.kickoff)).finished)availability={enabled:false,reason:"In attesa di convalida"};
  if(req.method==="GET"&&new URL(req.url).searchParams.get("status")==="1")return json(availability);
