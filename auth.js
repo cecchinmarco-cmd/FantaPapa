@@ -736,7 +736,7 @@ function fpProbabilityEstimate(day,forms,roster,match,params={},profiles=new Map
  const settings={starter:clamp(params.starter,0,100,70),sub:clamp(params.sub,0,100,65),mean:clamp(params.mean,3,10,6),spread:clamp(params.spread,.25,3,1.25)};
  let seed=873291;const rnd=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
  const goal=clamp(params.goal,0,150,78),targetSide=params.side===1?1:0,target=Array.isArray(params.result)&&params.result.length===2&&params.result.every(x=>Number.isInteger(x)&&x>=0&&x<=20)?params.result:null;
- const byScore={},outcomes=[0,0,0],totals=[[],[]],routes=new Map(),xiCounts=[{},{}],modules=[{},{}];let reached=0,exact=0;
+ const byScore={},outcomes=[0,0,0],totals=[[],[]],routes=new Map(),conditional=new Map(),xiCounts=[{},{}],modules=[{},{}];let reached=0,exact=0;
  const objective=["win","draw","notlose"].includes(params.objective)?params.objective:null;
  for(let i=0;i<n;i++){
   const maps=teams.map(t=>Object.fromEntries(t.map(p=>{
@@ -759,13 +759,17 @@ function fpProbabilityEstimate(day,forms,roster,match,params={},profiles=new Map
   if(hit)reached++;
   if(target&&g[0]===target[0]&&g[1]===target[1])exact++;
   if(!params.preview&&(target?g[0]===target[0]&&g[1]===target[1]:hit)){
-   const list=teams.flatMap((t,j)=>t.filter(p=>!p.real).map(p=>({id:p.id,name:p.name,owner:p.owner,presence:maps[j][p.id][0],fv:maps[j][p.id][2]})));
-   const key=list.map(p=>p.id+":"+p.presence).join("|");let route=routes.get(key);
-   if(!route){route={count:0,example:list,points,goals:g};routes.set(key,route)}route.count++;
+   const list=teams.flatMap((t,j)=>{const used=new Set((evaluated[j].finalIds||[]).map(String));return t.filter(p=>!p.real).map(p=>({id:p.id,name:p.name,owner:p.owner,presence:maps[j][p.id][0],fv:maps[j][p.id][2],counts:used.has(String(p.id))}));});
+   let cost=0;
+   for(const p of list){const profile=profiles.get(p.id),original=roster.find(x=>x.id===p.id),mean=original?.live&&Number.isFinite(original.fv)?original.fv:profile?.mean??6,starter=profile?.starter??.7,sub=profile?.sub??.3,pr=p.presence==="T"?starter:p.presence==="S"?(1-starter)*sub:(1-starter)*(1-sub);if(!original?.presenceLocked)cost-=Math.log(Math.max(.01,pr));if(p.counts&&Number.isFinite(p.fv))cost+=Math.pow((p.fv-mean)/settings.spread,2)/2;
+    let a=conditional.get(p.id);if(!a){a={id:p.id,name:p.name,owner:p.owner,mean,values:[],used:0,seen:0};conditional.set(p.id,a);}a.seen++;if(p.counts&&Number.isFinite(p.fv)){a.used++;a.values.push(p.fv);}
+   }
+   const key=g.join("–")+"|"+list.filter(p=>p.counts).map(p=>p.id+":"+p.fv).join("|");let route=routes.get(key);
+   if(!route){route={count:0,example:list,points,goals:g,cost};routes.set(key,route)}else if(cost<route.cost){Object.assign(route,{example:list,points,goals:g,cost});}route.count++;
   }
  }
  const pct=x=>Math.round(x/n*1000)/10;
- return {samples:n,pending,objective,settings,xiCounts,modules,outcomes:outcomes.map(pct),scores:Object.entries(byScore).sort((a,b)=>b[1]-a[1]).slice(0,12).map(([score,count])=>({score,pct:pct(count)})),totals:totals.map(t=>({min:Math.min(...t),max:Math.max(...t),mean:Math.round(t.reduce((a,b)=>a+b,0)/n*10)/10})),goal,targetSide,reached:pct(reached),target,exact:pct(exact),routes:[...routes.values()].sort((a,b)=>b.count-a.count).slice(0,5).map(r=>({...r,pct:pct(r.count)}))};
+ return {samples:n,pending,objective,settings,xiCounts,modules,outcomes:outcomes.map(pct),scores:Object.entries(byScore).sort((a,b)=>b[1]-a[1]).slice(0,12).map(([score,count])=>({score,pct:pct(count)})),totals:totals.map(t=>({min:Math.min(...t),max:Math.max(...t),mean:Math.round(t.reduce((a,b)=>a+b,0)/n*10)/10})),goal,targetSide,reached:pct(reached),target,exact:pct(exact),routes:[...routes.values()].sort((a,b)=>a.cost-b.cost||b.count-a.count).slice(0,5).map(r=>({...r,pct:pct(r.count)})),conditional:[...conditional.values()].map(({values,seen,used,...p})=>{values.sort((a,b)=>a-b);const q=f=>values.length?values[Math.floor((values.length-1)*f)]:null;return {...p,used,seen,low:q(.2),median:q(.5),high:q(.8),usage:seen?Math.round(100*used/seen):0};})};
 }
 // Public-roster preview: never read or reveal submitted formation choices.
 const fpForecastCache=new Map();
