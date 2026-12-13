@@ -603,12 +603,24 @@ async function formationProgressApi(req,db,env){
  if(before){for(const x of forms.results)if(u.level===3||u.collaborator||x.owner===u.username)progress[x.owner]=empty;return json({progress})}
  if(!cutoff)return json({progress});
  const d=await db.prepare("SELECT payload FROM fp_daily_stats WHERE id=1").first(),daily=d?JSON.parse(d.payload):null,map=new Map((daily?.players||[]).map(p=>[String(p.id),p.history?.[day+10]]));
- const rr=await db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first();if(rr&&daily){const roster=JSON.parse(rr.payload).players;fpFillAcquiredAbsences(day,daily,roster,map);if(env&&completedStatsThrough(daily)<day+11){const state=await fpRoundFinished(env,day,cutoff.kickoff);for(const [id,q] of fpLiveClosedStatuses(day,daily,roster,new Set([...(state.finishedTeams||[]),...fpImportedFinishedTeams(day,daily,roster)])))if(!Array.isArray(map.get(id)))map.set(id,q);}}
+ const rr=await db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first();const roster=rr?JSON.parse(rr.payload).players:[],finishedTeams=new Set(),coveredTeams=new Set(),unresolvedIds=new Set();
+ if(daily){
+  fpFillAcquiredAbsences(day,daily,roster,map);
+  const direct=daily.imports?.["g"+(day+11)+"ExcelDirect"],live=daily.liveVotes?.[day+11];
+  if(direct?.real!==false)for(const t of direct?.teams||[]) {finishedTeams.add(t);coveredTeams.add(t);}
+  for(const t of fpImportedFinishedTeams(day,daily,roster))finishedTeams.add(t);
+  for(const t of live?.teams||[])coveredTeams.add(t);
+  for(const p of roster){const id=String(p.id),x=live?.players?.[id],q=map.get(id);if(x&&["T","S"].includes(x.presence))coveredTeams.add(p.team);if(Array.isArray(q)&&["T","S"].includes(q[0])&&direct?.real!==false)coveredTeams.add(p.team);}
+  if(completedStatsThrough(daily)>=day+11)for(const p of roster)finishedTeams.add(p.team);
+  else if(env){const state=await fpRoundFinished(env,day,cutoff.kickoff);for(const t of state.finishedTeams||[])finishedTeams.add(t);}
+  const uncertain=new Set([...(direct?.unmatched||[]),...(direct?.ambiguous||[]),...(live?.uncertain||[])].map(String));
+  for(const p of roster){const id=String(p.id);if(!finishedTeams.has(p.team)||Array.isArray(map.get(id)))continue;const x=live?.players?.[id];if(x&&["T","S","-"].includes(x.presence))map.set(id,[x.presence,null,x.presence==="-"?null:x.fv??null]);else if(coveredTeams.has(p.team)&&!uncertain.has(p.name)&&!uncertain.has(id))map.set(id,["-",null,null]);else unresolvedIds.add(id);}
+ }
  let matchEvents={};
  if(day+11===13&&daily&&!daily.imports?.g13ExcelDirect){const rr=await db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first();if(rr)matchEvents=g13PdfEvents(JSON.parse(rr.payload),daily);for(const imp of Object.values(daily.imports||{})){if(!Array.isArray(imp?.matched)||!String(imp.source||"").startsWith("players_stats-"))continue;for(const m of imp.matched){if(m.events&&(matchEvents[String(m.id)]===undefined||imp.source==="players_stats-2(2).xlsx"))matchEvents[String(m.id)]=normalizePdfEvents(m.events)}}}
  try{await eventSchema(db);const er=await db.prepare("SELECT payload FROM fp_daily_events WHERE day=?").bind(day+11).first();if(er){for(const [id,e] of Object.entries(JSON.parse(er.payload)))matchEvents[id]={...matchEvents[id],...normalizePdfEvents(e)}}}catch{}
  for(const c of pendingPenaltyCases(daily)){if(c.day!==day+11)continue;for(const id of daily?.penaltyReviews?.[c.key]||[]){const e=matchEvents[id]||{};e.penaltiesNotConceded=(e.penaltiesNotConceded||e.penaltiesSaved||0)+1;matchEvents[id]=e;}}
- for(const x of forms.results){if(!daily){progress[x.owner]=empty;continue}const p=JSON.parse(x.payload),votes=Object.fromEntries(Object.values(p.order||{}).flat().map(id=>[String(id),map.get(String(id))]));progress[x.owner]={...calculateSheetProgress(p,votes),live:fpLiveProjection(p,votes,daily,day+11),events:Object.fromEntries(Object.keys(votes).filter(id=>Array.isArray(votes[id])&&matchEvents[id]!=null).map(id=>[id,matchEvents[id]]))}}
+ for(const x of forms.results){if(!daily){progress[x.owner]=empty;continue}const p=JSON.parse(x.payload),votes=Object.fromEntries(Object.values(p.order||{}).flat().map(id=>[String(id),map.get(String(id))]));progress[x.owner]={...calculateSheetProgress(p,votes),finishedIds:Object.keys(votes).filter(id=>finishedTeams.has(roster.find(z=>String(z.id)===id)?.team)),unresolvedIds:Object.keys(votes).filter(id=>unresolvedIds.has(id)),live:fpLiveProjection(p,votes,daily,day+11),events:Object.fromEntries(Object.keys(votes).filter(id=>Array.isArray(votes[id])&&matchEvents[id]!=null).map(id=>[id,matchEvents[id]]))}}
  return json({progress,provisional:true});
 }
 async function xiProgressApi(req,db){
