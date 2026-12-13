@@ -146,7 +146,7 @@ async function voteExcelApi(req,db){
   const result={day,teams,matched:matched.length,unmatched,ambiguous,unresolved,complete:false,verifiedMatches:0,live:true};
   if(b.preview!==false)return json({...result,preview:true});
   const stamp=Date.now(),previous=current.liveVotes?.[day],latest={...(previous?.players||{})};
-  for(const {p,r,z} of matched)if(r.team===z.team&&["T","S"].includes(z.p))latest[String(p.id)]={presence:z.p,fv:p.history[day-1]?.[2]??null,events:eventMap[String(p.id)],updated:stamp};
+  for(const {p,r,z} of matched)if(r.team===z.team&&["T","S","-"].includes(z.p))latest[String(p.id)]={presence:z.p,fv:p.history[day-1]?.[2]??null,events:eventMap[String(p.id)],updated:stamp};
   const saved={...current,liveVotes:{...(current.liveVotes||{}),[day]:{updated:stamp,players:latest}}},payload=JSON.stringify(saved);
   const writes=await db.batch([db.prepare("UPDATE fp_daily_stats SET payload=?,updated=? WHERE id=1 AND payload=?").bind(payload,stamp,d.payload),db.prepare("INSERT INTO fp_audit(actor,action,detail,created) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM fp_daily_stats WHERE id=1 AND payload=?)").bind(u.username,"excel_live_snapshot",JSON.stringify(result),stamp,payload)]);
   if(!writes[0].meta?.changes)return json({error:"Dati modificati nel frattempo: ripetere l’anteprima"},409);
@@ -576,7 +576,7 @@ async function penaltyReviewApi(req,db){
 }
 // Provisional rows cannot become official merely because a real match has begun.
 function fpLivePlayer(daily,serieDay,id,official){
- if((Array.isArray(official)&&Number.isFinite(official[2]))||completedStatsThrough(daily)>=serieDay)return null;
+ if(Array.isArray(official)||completedStatsThrough(daily)>=serieDay)return null;
  const x=daily?.liveVotes?.[serieDay]?.players?.[String(id)];
  if(!x||!["T","S"].includes(x.presence))return null;
  return x;
@@ -783,23 +783,28 @@ function fpProbabilityEstimate(day,forms,roster,match,params={},profiles=new Map
 const fpForecastCache=new Map();
 async function fpRoundFinished(env,day,kickoff,now=Date.now()){
  const db=env.DB;
-  let source="unavailable",finished=false;
+  let source="unavailable",finished=false,finishedTeams=[];
   if(env.API_FOOTBALL_KEY){
    try{
-    await db.prepare("CREATE TABLE IF NOT EXISTS fp_round_end_cache(day INTEGER PRIMARY KEY,checked INTEGER NOT NULL,finished INTEGER NOT NULL)").run();
-    const cached=await db.prepare("SELECT checked,finished FROM fp_round_end_cache WHERE day=?").bind(day).first();
-    if(cached?.finished||cached&&now-cached.checked<300000){finished=!!cached.finished;source="fixtures";}
+    await db.prepare("CREATE TABLE IF NOT EXISTS fp_round_fixture_cache(day INTEGER PRIMARY KEY,checked INTEGER NOT NULL,finished INTEGER NOT NULL,teams TEXT NOT NULL)").run();
+    const cached=await db.prepare("SELECT checked,finished,teams FROM fp_round_fixture_cache WHERE day=?").bind(day).first();
+    if(cached?.finished||cached&&now-cached.checked<120000){finished=!!cached.finished;finishedTeams=JSON.parse(cached.teams);source="fixtures";}
     else{
      const url=new URL("https://v3.football.api-sports.io/fixtures");for(const [k,v] of Object.entries({league:135,season:2026,round:"Regular Season - "+(day+11)}))url.searchParams.set(k,v);
      const res=await fetch(url,{headers:{"x-apisports-key":env.API_FOOTBALL_KEY},signal:AbortSignal.timeout(8000)}),j=await res.json(),f=j.response;
      if(!res.ok||Object.keys(j.errors||{}).length||!Array.isArray(f)||f.length!==10||new Set(f.map(x=>x.fixture?.id)).size!==10||!f.some(x=>Math.abs(Date.parse(x.fixture.date)-kickoff)<7200000))throw Error("Calendario non verificato");
-     finished=f.every(x=>["FT","AET","PEN","AWD","WO"].includes(x.fixture?.status?.short));source="fixtures";
-     await db.prepare("INSERT INTO fp_round_end_cache VALUES (?,?,?) ON CONFLICT(day) DO UPDATE SET checked=excluded.checked,finished=excluded.finished").bind(day,now,+finished).run();
+     const aliases={"atalanta":"ATA","bologna":"BOL","cagliari":"CAG","como":"COM","fiorentina":"FIO","frosinone":"FRO","genoa":"GEN","inter":"INT","inter milan":"INT","internazionale":"INT","juventus":"JUV","lazio":"LAZ","lecce":"LEC","ac milan":"MIL","milan":"MIL","monza":"MON","napoli":"NAP","parma":"PAR","roma":"ROM","as roma":"ROM","sassuolo":"SAS","torino":"TOR","udinese":"UDI","venezia":"VEN","verona":"VER","hellas verona":"VER","pisa":"PIS","cremonese":"CRE","palermo":"PAL","empoli":"EMP","sampdoria":"SAM","spezia":"SPE","salernitana":"SAL"};
+     const code=t=>aliases[String(t?.name||"").toLowerCase().trim()]||String(t?.code||"").toUpperCase();
+     const done=x=>["FT","AET","PEN","AWD","WO"].includes(x.fixture?.status?.short);
+     const expected=fpSimSerieFixtures[day-1]||[];
+     finishedTeams=[...new Set(f.filter(done).flatMap(x=>{const a=code(x.teams?.home),b=code(x.teams?.away);return expected.some(pair=>pair.includes(a)&&pair.includes(b)&&a!==b)?[a,b]:[];}))];
+     finished=f.every(done);source="fixtures";
+     await db.prepare("INSERT INTO fp_round_fixture_cache VALUES (?,?,?,?) ON CONFLICT(day) DO UPDATE SET checked=excluded.checked,finished=excluded.finished,teams=excluded.teams").bind(day,now,+finished,JSON.stringify(finishedTeams)).run();
     }
    }catch{}
   }
 
- return {finished,source};
+ return {finished,source,finishedTeams};
 }
 async function fpRoundCycle(req,env){
  const db=env.DB,u=await permissions(db,await session(req,db));if(!u||!u.views.includes("calendario"))return json({error:"Non autorizzato"},403);
@@ -861,7 +866,9 @@ async function fpSimApi(req,db,env){
  const input=await fpRoundInputs(db,day);
  fpFillAcquiredAbsences(day,input.daily,input.roster,input.history);
  let availability=fpSimulationAvailability(input,day);
- if(availability.enabled&&env&&(await fpRoundFinished(env,day,input.deadline.kickoff)).finished)availability={enabled:false,reason:"In attesa di convalida"};
+ const fixtureState=availability.enabled&&env?await fpRoundFinished(env,day,input.deadline.kickoff):{finished:false,finishedTeams:[]};
+ const finishedTeams=new Set(fixtureState.finishedTeams||[]);
+ if(fixtureState.finished)availability={enabled:false,reason:"In attesa di convalida"};
  if(req.method==="GET"&&new URL(req.url).searchParams.get("status")==="1")return json(availability);
  if(!availability.enabled)return json({error:availability.reason,simulationClosed:true},409);
  await fpVerifiedSchema(db);
@@ -873,11 +880,12 @@ async function fpSimApi(req,db,env){
  if(body.action==="verify")return json({error:"I dati acquisiti si modificano solo attraverso il caricamento file"},403);
 
  const ids=new Set(Object.values(input.owners).flatMap(p=>Object.values(p.order||{}).flat().map(String)));
- const direct=input.daily?.imports?.["g"+(day+11)+"ExcelDirect"];const acquiredTeams=new Set(direct?.real===false?[]:direct?.teams||input.roster.filter(p=>Array.isArray(input.history.get(String(p.id)))).map(p=>p.team));let eventData={};await eventSchema(db);const er=await db.prepare("SELECT payload FROM fp_daily_events WHERE day=?").bind(day+11).first();if(er)eventData=JSON.parse(er.payload);for(const c of pendingPenaltyCases(input.daily)){if(c.day!==day+11)continue;for(const id of input.daily.penaltyReviews?.[c.key]||[]){const e=normalizePdfEvents(eventData[id]);e.penaltiesNotConceded=(e.penaltiesNotConceded||e.penaltiesSaved||0)+1;eventData[id]=e;}}const roster=input.roster.filter(p=>ids.has(String(p.id))).map(p=>{const id=String(p.id),match=fixtures.findIndex(f=>f.includes(p.team)),history=input.history.get(id),official=verified.has(match)||acquiredTeams.has(p.team)||!!(direct?.real!==false&&Array.isArray(history)&&!(day===2&&["MIL","ATA"].includes(p.team))),live=official?null:fpLivePlayer(input.daily,day+11,id,undefined),liveAcquired=Number.isFinite(live?.fv),real=official||liveAcquired,q=official?(Array.isArray(history)?history:["-",null,null]):liveAcquired?[live.presence,null,live.fv]:undefined;return {id,name:p.name,team:p.team,role:p.role,owner:p.owner,match,real,official,liveAcquired,presence:q?.[0]??live?.presence??null,fv:Number.isFinite(q?.[2])?q[2]:live?.fv??null,known:Array.isArray(q),live:!!live,presenceLocked:!!live,updated:live?.updated??null,events:official?normalizePdfEvents(eventData[id]):live?.events??null};});
+ const direct=input.daily?.imports?.["g"+(day+11)+"ExcelDirect"];const acquiredTeams=new Set(direct?.real===false?[]:direct?.teams||input.roster.filter(p=>Array.isArray(input.history.get(String(p.id)))).map(p=>p.team));let eventData={};await eventSchema(db);const er=await db.prepare("SELECT payload FROM fp_daily_events WHERE day=?").bind(day+11).first();if(er)eventData=JSON.parse(er.payload);for(const c of pendingPenaltyCases(input.daily)){if(c.day!==day+11)continue;for(const id of input.daily.penaltyReviews?.[c.key]||[]){const e=normalizePdfEvents(eventData[id]);e.penaltiesNotConceded=(e.penaltiesNotConceded||e.penaltiesSaved||0)+1;eventData[id]=e;}}const roster=input.roster.filter(p=>ids.has(String(p.id))).map(p=>{const id=String(p.id),match=fixtures.findIndex(f=>f.includes(p.team)),history=input.history.get(id),official=verified.has(match)||acquiredTeams.has(p.team)||!!(direct?.real!==false&&Array.isArray(history)&&!(day===2&&["MIL","ATA"].includes(p.team))),live=official?null:fpLivePlayer(input.daily,day+11,id,undefined),snapshot=input.daily?.liveVotes?.[day+11]?.players?.[id],closed=finishedTeams.has(p.team),liveAcquired=Number.isFinite(live?.fv)||closed&&snapshot&&["T","S","-"].includes(snapshot.presence),real=official||!!liveAcquired||closed,q=official?(Array.isArray(history)?history:["-",null,null]):liveAcquired?[snapshot?.presence??live?.presence,null,snapshot?.fv??live?.fv??null]:undefined;return {id,name:p.name,team:p.team,role:p.role,owner:p.owner,match,real,official,liveAcquired,presence:q?.[0]??live?.presence??null,fv:Number.isFinite(q?.[2])?q[2]:live?.fv??null,known:Array.isArray(q),live:!!live,presenceLocked:!!live,updated:live?.updated??null,events:official?normalizePdfEvents(eventData[id]):live?.events??null};});
  if(roster.length!==ids.size||roster.some(p=>p.match<0))return json({error:"Rose o abbinamenti Serie A incompleti"},409);
  if(body.action==="probability"){
   const match=fpSimFantaFixtures[day-1]?.[body.match];
   if(!match||!Number.isInteger(body.match))return json({error:"Incontro non valido"},400);
+  const missing=roster.filter(p=>match.some(n=>n.toLowerCase()===p.owner)&&p.real&&!p.known);if(missing.length)return json({error:"Voti/presenze da acquisire per partite concluse: "+missing.map(p=>p.name).join(", ")+". Nessun voto ipotizzato."},409);
   try{const params=body.params||{},owners=match.map(o=>o.toLowerCase()),key=JSON.stringify([day,body.match,input.revision,owners.map(o=>input.owners[o]),roster.filter(p=>owners.includes(p.owner)),params]);let estimate=fpLiveProbabilityCache.get(key);if(!estimate){estimate=fpProbabilityEstimate(day,input.owners,roster,match,params,fpForecastProfiles(input.daily,day,input.roster));if(fpLiveProbabilityCache.size>=24)fpLiveProbabilityCache.clear();fpLiveProbabilityCache.set(key,estimate);}return json(estimate);}catch(e){return json({error:"Probabilità non disponibili: "+e.message},400);}
  }
  const pending=roster.filter(p=>!p.real),map={};
