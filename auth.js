@@ -904,6 +904,15 @@ async function fpSimApi(req,db,env){
  const ids=new Set(Object.values(input.owners).flatMap(p=>Object.values(p.order||{}).flat().map(String)));
  const direct=input.daily?.imports?.["g"+(day+11)+"ExcelDirect"];const acquiredTeams=new Set(direct?.real===false?[]:direct?.teams||[]);let eventData={};await eventSchema(db);const er=await db.prepare("SELECT payload FROM fp_daily_events WHERE day=?").bind(day+11).first();if(er)eventData=JSON.parse(er.payload);for(const c of pendingPenaltyCases(input.daily)){if(c.day!==day+11)continue;for(const id of input.daily.penaltyReviews?.[c.key]||[]){const e=normalizePdfEvents(eventData[id]);e.penaltiesNotConceded=(e.penaltiesNotConceded||e.penaltiesSaved||0)+1;eventData[id]=e;}}const roster=input.roster.filter(p=>ids.has(String(p.id))).map(p=>{const id=String(p.id),match=fixtures.findIndex(f=>f.includes(p.team)),history=input.history.get(id),official=verified.has(match)||acquiredTeams.has(p.team)||!!(direct?.real!==false&&Array.isArray(history)&&!(day===2&&["MIL","ATA"].includes(p.team))),live=official?null:fpLivePlayer(input.daily,day+11,id,undefined),snapshot=input.daily?.liveVotes?.[day+11]?.players?.[id],closed=finishedTeams.has(p.team),closedStatus=closedStatuses.get(id),liveAcquired=!!closedStatus||Number.isFinite(live?.fv),real=official||liveAcquired||closed,q=official?(Array.isArray(history)?history:undefined):closedStatus||(liveAcquired?[live.presence,null,live.fv]:undefined);return {id,name:p.name,team:p.team,role:p.role,owner:p.owner,match,real,official,liveAcquired,presence:q?.[0]??live?.presence??null,fv:Number.isFinite(q?.[2])?q[2]:live?.fv??null,known:Array.isArray(q),live:!!live,presenceLocked:!!live,updated:live?.updated??null,events:official?normalizePdfEvents(eventData[id]):live?.events??null};});
  if(roster.length!==ids.size||roster.some(p=>p.match<0))return json({error:"Rose o abbinamenti Serie A incompleti"},409);
+ if(body.action==="probability-input"){
+  const match=fpSimFantaFixtures[day-1]?.[body.match];
+  if(!match||!Number.isInteger(body.match))return json({error:"Incontro non valido"},400);
+  const owners=match.map(o=>o.toLowerCase()),selected=roster.filter(p=>owners.includes(p.owner));
+  const missing=selected.filter(p=>p.real&&!p.known);
+  if(missing.length)return json({error:"Voti/presenze da acquisire: "+missing.map(p=>p.name).join(", ")},409);
+  const profiles=fpForecastProfiles(input.daily,day,input.roster);
+  return json({day,match,forms:Object.fromEntries(owners.map(o=>[o,input.owners[o]])),roster:selected,profiles:selected.map(p=>[p.id,profiles.get(p.id)])});
+ }
  if(body.action==="probability"){
   const match=fpSimFantaFixtures[day-1]?.[body.match];
   if(!match||!Number.isInteger(body.match))return json({error:"Incontro non valido"},400);
