@@ -107,7 +107,7 @@ function mergeG13PartialRoma(base,d){
 async function applyG13BolognaVenezia(db){
  const [r,d]=await Promise.all([db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first(),db.prepare("SELECT payload,updated FROM fp_daily_stats WHERE id=1").first()]);
  if(!r||!d)return;
- const base=JSON.parse(r.payload),current=JSON.parse(d.payload);if(current.imports?.g13ExcelDirect)return;const first=mergeG13BolognaVenezia(base,current),next=mergeG13PartialRoma(base,first||current)||first;if(!next)return;
+ const current=JSON.parse(d.payload);if(current.imports?.g13ExcelDirect||(current.imports?.g13FourMatchesRevised5&&current.imports?.g13PartialRoma2)||completedStatsThrough(current)>=13||current.through>13)return;const base=JSON.parse(r.payload);const first=mergeG13BolognaVenezia(base,current),next=mergeG13PartialRoma(base,first||current)||first;if(!next)return;
  await db.prepare("UPDATE fp_daily_stats SET payload=?,updated=? WHERE id=1 AND payload=?").bind(JSON.stringify(next),Date.now(),d.payload).run();
 }
 
@@ -664,15 +664,15 @@ async function fpMatchFingerprint(roster,history,teams){
 }
 async function fpRoundInputs(db,day){
  const [r,d,forms,deadline,confirmed]=await Promise.all([
- db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first(),
- db.prepare("SELECT payload FROM fp_daily_stats WHERE id=1").first(),
+ db.prepare("SELECT payload,updated FROM fp_roster_snapshot WHERE id=1").first(),
+ db.prepare("SELECT payload,updated FROM fp_daily_stats WHERE id=1").first(),
  db.prepare("SELECT owner,payload FROM fp_formations WHERE day=?").bind(day).all(),
  db.prepare("SELECT kickoff FROM fp_deadlines WHERE day=?").bind(day).first(),
  db.prepare("SELECT COUNT(*) AS n FROM fp_results WHERE day=? AND confirmed=1").bind(day).first()]);
  const roster=r?JSON.parse(r.payload).players:[],daily=d?JSON.parse(d.payload):null,
  history=new Map((daily?.players||[]).map(p=>[String(p.id),p.history?.[day+10]])),
  owners=Object.fromEntries(forms.results.map(f=>[f.owner,JSON.parse(f.payload)]));
- return {roster,daily,history,owners,deadline,confirmed:confirmed?.n||0};
+ return {roster,daily,history,owners,deadline,confirmed:confirmed?.n||0,revision:[r?.updated,d?.updated]};
 }
 function fpRoundProgress(inputs,day,overrides=null){
  const out={};
@@ -846,6 +846,7 @@ async function fpRoundCycle(req,env){
 
  return json({day,phase:"forecast",kickoff,matches:result});
 }
+const fpLiveProbabilityCache=new Map();
 async function fpSimApi(req,db,env){
  const u=await permissions(db,await session(req,db));if(!fpSimAccess(u))return json({error:"Simulatore non autorizzato"},403);
  const day=Number(new URL(req.url).searchParams.get("day"));if(!Number.isInteger(day)||day<1||day>21)return json({error:"Giornata non valida"},400);
@@ -868,7 +869,7 @@ async function fpSimApi(req,db,env){
  if(body.action==="probability"){
   const match=fpSimFantaFixtures[day-1]?.[body.match];
   if(!match||!Number.isInteger(body.match))return json({error:"Incontro non valido"},400);
-  try{return json(fpProbabilityEstimate(day,input.owners,roster,match,body.params||{},fpForecastProfiles(input.daily,day,input.roster)));}catch(e){return json({error:"Probabilità non disponibili: "+e.message},400);}
+  try{const params=body.params||{},owners=match.map(o=>o.toLowerCase()),key=JSON.stringify([day,body.match,input.revision,owners.map(o=>input.owners[o]),roster.filter(p=>owners.includes(p.owner)),params]);let estimate=fpLiveProbabilityCache.get(key);if(!estimate){estimate=fpProbabilityEstimate(day,input.owners,roster,match,params,fpForecastProfiles(input.daily,day,input.roster));if(fpLiveProbabilityCache.size>=24)fpLiveProbabilityCache.clear();fpLiveProbabilityCache.set(key,estimate);}return json(estimate);}catch(e){return json({error:"Probabilità non disponibili: "+e.message},400);}
  }
  const pending=roster.filter(p=>!p.real),map={};
  for(const p of roster)if(p.real&&p.known)map[p.id]=[p.presence,null,p.fv];
@@ -1178,9 +1179,11 @@ export async function fpGazetteScheduled(env){
  break; // At most one AI generation per cron invocation.
  }
 }
+let fpSchemaReady=null;
+function fpEnsureAuthSchema(db){if(!fpSchemaReady){fpSchemaReady=(async()=>{await schema(db);await permissionSchema(db);await simpleSchema(db);})().catch(e=>{fpSchemaReady=null;throw e;});}return fpSchemaReady;}
 export async function auth(req,env,path,internalToken){
-const db=env.DB;try{await schema(db);await permissionSchema(db);await simpleSchema(db);
-if(req.method==="GET"&&["/api/auth/formation-progress","/api/auth/xi-progress","/api/auth/rosters","/api/auth/statistics","/api/auth/me"].includes(path)){
+const db=env.DB;try{await fpEnsureAuthSchema(db);
+if(req.method==="GET"&&["/api/auth/formation-progress","/api/auth/xi-progress","/api/auth/rosters","/api/auth/statistics"].includes(path)){
  const u=await session(req,db);if(u){await db.batch([db.prepare("CREATE TABLE IF NOT EXISTS fp_roster_snapshot (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, updated INTEGER NOT NULL)"),db.prepare("CREATE TABLE IF NOT EXISTS fp_daily_stats (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, updated INTEGER NOT NULL)")]);await applyG13BolognaVenezia(db);}
 }
 if(path==="/api/auth/birthdays"){
@@ -1522,4 +1525,4 @@ const result=await db.prepare("INSERT INTO fp_users (username,salt,password_hash
 }else if(path==="/api/auth/login"){const row=await db.prepare("SELECT * FROM fp_users WHERE username=?").bind(username).first();const hash=await derive(p,row?.salt||"invalid-user-placeholder");if(!row||!same(hash,row.password_hash))return json({error:"Credenziali non valide."},401);u={username:row.username,role:row.role};}
 else return json({error:"Funzione non disponibile"},404);
 u=await permissions(db,u);if(!u)return json({error:"Account disattivato"},403);const t=random(),tokenHash=await digest(t),remember=b.remember==="on"||b.remember===true,age=remember?2592000:86400;await db.batch([db.prepare("DELETE FROM fp_attempts WHERE key=? OR expires<=?").bind(key,now),db.prepare("DELETE FROM fp_sessions WHERE expires<=?").bind(now),db.prepare("DELETE FROM fp_remember WHERE token_hash NOT IN (SELECT token_hash FROM fp_sessions)"),db.prepare("INSERT INTO fp_sessions VALUES (?,?,?)").bind(tokenHash,u.username,now+age*1000),...(remember?[db.prepare("INSERT INTO fp_remember VALUES (?)").bind(tokenHash)]:[]),db.prepare("INSERT INTO fp_login_log(username,level,created) VALUES (?,?,?)").bind(u.username,u.level,now),db.prepare("INSERT INTO fp_activity VALUES (?,?) ON CONFLICT(username) DO UPDATE SET updated=excluded.updated").bind(u.username,now)]);return json({user:u},200,{"Set-Cookie":cookie(t,age)});
-}catch(e){return json({error:"Accesso temporaneamente non disponibile."},503)}}
+}catch(e){console.error("FantaPapa API",path,e?.name||"Error",String(e?.message||"Errore interno").slice(0,300));return json({error:"Accesso temporaneamente non disponibile."},503)}}
