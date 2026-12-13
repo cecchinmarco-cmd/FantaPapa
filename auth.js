@@ -758,11 +758,11 @@ function fpProbabilityEstimate(day,forms,roster,match,params={},profiles=new Map
   const diff=g[targetSide]-g[1-targetSide],hit=objective==="win"?diff>0:objective==="draw"?diff===0:objective==="notlose"?diff>=0:points[targetSide]>=goal;
   if(hit)reached++;
   if(target&&g[0]===target[0]&&g[1]===target[1])exact++;
-  if(!params.preview&&(target?g[0]===target[0]&&g[1]===target[1]:hit)){
-   const list=teams.flatMap((t,j)=>{const used=new Set((evaluated[j].finalIds||[]).map(String));return t.filter(p=>!p.real).map(p=>({id:p.id,name:p.name,owner:p.owner,presence:maps[j][p.id][0],fv:maps[j][p.id][2],counts:used.has(String(p.id))}));});
+  if(!params.preview&&!params.noRoutes&&(target?g[0]===target[0]&&g[1]===target[1]:hit)){
+   const list=teams.flatMap((t,j)=>{const used=new Set((evaluated[j].finalIds||[]).map(String));return t.filter(p=>!p.real).map(p=>({id:p.id,name:p.name,owner:p.owner,team:p.team,role:p.role,presence:maps[j][p.id][0],fv:maps[j][p.id][2],counts:used.has(String(p.id))}));});
    let cost=0;
    for(const p of list){const profile=profiles.get(p.id),original=roster.find(x=>x.id===p.id),mean=original?.live&&Number.isFinite(original.fv)?original.fv:profile?.mean??6,starter=profile?.starter??.7,sub=profile?.sub??.3,pr=p.presence==="T"?starter:p.presence==="S"?(1-starter)*sub:(1-starter)*(1-sub);if(!original?.presenceLocked)cost-=Math.log(Math.max(.01,pr));if(p.counts&&Number.isFinite(p.fv))cost+=Math.pow((p.fv-mean)/settings.spread,2)/2;
-    let a=conditional.get(p.id);if(!a){a={id:p.id,name:p.name,owner:p.owner,mean,values:[],used:0,seen:0};conditional.set(p.id,a);}a.seen++;if(p.counts&&Number.isFinite(p.fv)){a.used++;a.values.push(p.fv);}
+    let a=conditional.get(p.id);if(!a){a={id:p.id,name:p.name,owner:p.owner,team:p.team,role:p.role,mean,values:[],used:0,seen:0};conditional.set(p.id,a);}a.seen++;if(p.counts&&Number.isFinite(p.fv)){a.used++;a.values.push(p.fv);}
    }
    const key=g.join("–")+"|"+list.filter(p=>p.counts).map(p=>p.id+":"+p.fv).join("|");let route=routes.get(key);
    if(!route){route={count:0,example:list,points,goals:g,cost};routes.set(key,route)}else if(cost<route.cost){Object.assign(route,{example:list,points,goals:g,cost});}route.count++;
@@ -863,7 +863,7 @@ async function fpSimApi(req,db,env){
  if(body.action==="verify")return json({error:"I dati acquisiti si modificano solo attraverso il caricamento file"},403);
 
  const ids=new Set(Object.values(input.owners).flatMap(p=>Object.values(p.order||{}).flat().map(String)));
- const direct=input.daily?.imports?.["g"+(day+11)+"ExcelDirect"];const acquiredTeams=new Set(direct?.teams||input.roster.filter(p=>Array.isArray(input.history.get(String(p.id)))).map(p=>p.team));let eventData={};await eventSchema(db);const er=await db.prepare("SELECT payload FROM fp_daily_events WHERE day=?").bind(day+11).first();if(er)eventData=JSON.parse(er.payload);for(const c of pendingPenaltyCases(input.daily)){if(c.day!==day+11)continue;for(const id of input.daily.penaltyReviews?.[c.key]||[]){const e=normalizePdfEvents(eventData[id]);e.penaltiesNotConceded=(e.penaltiesNotConceded||e.penaltiesSaved||0)+1;eventData[id]=e;}}const roster=input.roster.filter(p=>ids.has(String(p.id))).map(p=>{const id=String(p.id),match=fixtures.findIndex(f=>f.includes(p.team)),history=input.history.get(id),real=verified.has(match)||!!(direct&&direct.real!==false&&Array.isArray(history)&&fixtures[match]?.every(t=>acquiredTeams.has(t))),q=real?history:undefined,live=real?null:fpLivePlayer(input.daily,day+11,id,undefined);return {id,name:p.name,team:p.team,role:p.role,owner:p.owner,match,real,presence:q?.[0]??live?.presence??null,fv:Number.isFinite(q?.[2])?q[2]:live?.fv??null,known:Array.isArray(q),live:!!live,presenceLocked:!!live,updated:live?.updated??null,events:real?normalizePdfEvents(eventData[id]):live?.events??null};});
+ const direct=input.daily?.imports?.["g"+(day+11)+"ExcelDirect"];const acquiredTeams=new Set(direct?.real===false?[]:direct?.teams||input.roster.filter(p=>Array.isArray(input.history.get(String(p.id)))).map(p=>p.team));let eventData={};await eventSchema(db);const er=await db.prepare("SELECT payload FROM fp_daily_events WHERE day=?").bind(day+11).first();if(er)eventData=JSON.parse(er.payload);for(const c of pendingPenaltyCases(input.daily)){if(c.day!==day+11)continue;for(const id of input.daily.penaltyReviews?.[c.key]||[]){const e=normalizePdfEvents(eventData[id]);e.penaltiesNotConceded=(e.penaltiesNotConceded||e.penaltiesSaved||0)+1;eventData[id]=e;}}const roster=input.roster.filter(p=>ids.has(String(p.id))).map(p=>{const id=String(p.id),match=fixtures.findIndex(f=>f.includes(p.team)),history=input.history.get(id),real=verified.has(match)||acquiredTeams.has(p.team)||!!(direct?.real!==false&&Array.isArray(history)&&!(day===2&&["MIL","ATA"].includes(p.team))),q=real?(Array.isArray(history)?history:["-",null,null]):undefined,live=real?null:fpLivePlayer(input.daily,day+11,id,undefined);return {id,name:p.name,team:p.team,role:p.role,owner:p.owner,match,real,presence:q?.[0]??live?.presence??null,fv:Number.isFinite(q?.[2])?q[2]:live?.fv??null,known:Array.isArray(q),live:!!live,presenceLocked:!!live,updated:live?.updated??null,events:real?normalizePdfEvents(eventData[id]):live?.events??null};});
  if(roster.length!==ids.size||roster.some(p=>p.match<0))return json({error:"Rose o abbinamenti Serie A incompleti"},409);
  if(body.action==="probability"){
   const match=fpSimFantaFixtures[day-1]?.[body.match];
@@ -871,7 +871,7 @@ async function fpSimApi(req,db,env){
   try{return json(fpProbabilityEstimate(day,input.owners,roster,match,body.params||{},fpForecastProfiles(input.daily,day,input.roster)));}catch(e){return json({error:"Probabilità non disponibili: "+e.message},400);}
  }
  const pending=roster.filter(p=>!p.real),map={};
- for(const p of roster)if(p.real&&p.known)map[p.id]=input.history.get(p.id);
+ for(const p of roster)if(p.real&&p.known)map[p.id]=[p.presence,null,p.fv];
  const overrides=body.overrides||{};
  if(typeof overrides!=="object"||Array.isArray(overrides)||Object.keys(overrides).length>200)return json({error:"Simulazione non valida"},400);
  const pendingIds=new Set(pending.map(p=>p.id));for(const [id,q] of Object.entries(overrides)){if(!pendingIds.has(id))continue;if(!Array.isArray(q)||!["T","S","-"].includes(q[0])||!(q[1]===null||Number.isFinite(q[1])&&Math.abs(q[1])<=100))return json({error:"Fantavoto simulato non valido"},400);}
