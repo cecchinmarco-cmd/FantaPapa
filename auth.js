@@ -395,7 +395,7 @@ function calculateSheetProgressCore(p,votes){
  const fullyCovered=tactical.filter(c=>complete.includes(c));
  const shortlist=fullyCovered.length?fullyCovered:tactical;
  shortlist.sort((a,b)=>fullyCovered.length?a.index-b.index:
-  b.starts-a.starts||Number(b.covered.A)-Number(a.covered.A)||Number(b.covered.C)-Number(a.covered.C)||Number(b.covered.D)-Number(a.covered.D)||a.index-b.index);
+  roles.slice(1).filter(k=>b.covered[k]).length-roles.slice(1).filter(k=>a.covered[k]).length||a.index-b.index);
  candidates.splice(0,candidates.length,...shortlist);
  const c=candidates[0];if(!c)return {initial:null,final:null,initialTotal:null,finalTotal:null,votes:fv,initialIds:[],finalIds:[],provisional:true};
  const initialIds=roles.flatMap(k=>c.xi[k]).filter(valid),changes=[],reserveIds=[];
