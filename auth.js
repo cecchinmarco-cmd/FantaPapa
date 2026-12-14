@@ -1141,6 +1141,23 @@ async function fpEditorialPlan(db){
  (windows[day]??={}).post={opens:p,closes,prepare:closes,release,mergedInto:day+1};
  }else{const shortened=gap>=36*hour&&gap<=48*hour;const target=Math.ceil((p+(shortened?8:12)*hour)/hour)*hour;let release=fpDaylightRelease(target+2*hour,k>p?k-hour:Infinity),close=Math.max(target,release-2*hour);if(day===3&&p<Date.parse("2026-12-09T11:00:00+01:00")){close=Date.parse("2026-12-09T11:00:00+01:00");release=Date.parse("2026-12-09T12:00:00+01:00");}(windows[day]??={}).post={opens:p,closes:close,prepare:close,release};}
  }
+ // From G4 onward use one weekly press cycle, with two independently saved interviews.
+ // Preserve previous editions and their historical windows.
+ for(const d of deadlines.results){if(d.day>=5&&windows[d.day]?.pre)delete windows[d.day].pre;}
+ for(const [day,p] of validated){if(day<4||!p)continue;
+ const k=Number(deadlines.results.find(x=>x.day===day+1)?.kickoff)||0;
+ // Rome civil time: Wednesday 21:00, Thursday 12:00 in the ordinary weekly cycle.
+ const local=new Intl.DateTimeFormat("en-GB",{timeZone:"Europe/Rome",year:"numeric",month:"2-digit",day:"2-digit",weekday:"short"});
+ const parts=Object.fromEntries(local.formatToParts(new Date(p)).map(x=>[x.type,x.value]));
+ const weekdays=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"],delta=(3-weekdays.indexOf(parts.weekday)+7)%7;
+ const civil=(offset,h)=>{const utc=Date.UTC(+parts.year,+parts.month-1,+parts.day+offset,h);let t=utc;const fmt=new Intl.DateTimeFormat("en-GB",{timeZone:"Europe/Rome",timeZoneName:"longOffset"});const z=fmt.formatToParts(new Date(t)).find(x=>x.type==="timeZoneName")?.value||"GMT";const m=z.match(/GMT([+-])(\d{2}):(\d{2})/);if(m)t-= (m[1]==="-"?-1:1)*(+m[2]*60+ +m[3])*60000;return t;};
+ let closes=civil(delta,21),release=civil(delta+1,12);
+ if(closes<=p|| (k&&release>=k)){release=k>p?Math.min(p+32*hour,k-30*60000):p+30*hour;closes=Math.max(p,Math.min(p+24*hour,release-hour));}
+ const opens=p;
+ const weekly={previousDay:day,nextDay:k?day+1:null};
+ (windows[day]??={}).post={opens,closes,prepare:closes,release,weekly};
+ if(k&&k>p)(windows[day+1]??={}).pre={opens,closes,prepare:closes,release,weekly};
+ }
  return windows;
 }
 async function fpEditorialWindows(db,day){return (await fpEditorialPlan(db))[day]||{};}
@@ -1190,7 +1207,7 @@ async function fpGazetteAutoPublish(db,plan,now){
  for(const [key,windows] of Object.entries(plan)){
  const day=Number(key);
  for(const phase of ["pre","post"]){
- const w=windows[phase];if(!w||w.mergedInto||w.release>now||w.release<config.enabled_at||now-w.release>24*3600000)continue;
+ const w=windows[phase];if(!w||w.weekly||w.mergedInto||w.release>now||w.release<config.enabled_at||now-w.release>24*3600000)continue;
  const old=await db.prepare("SELECT status,updated FROM fp_gazette_publication_log WHERE day=? AND phase=?").bind(day,phase).first();if(old?.status==="published"||old?.status==="review"||old?.updated>now-30*60000)continue;
  const row=phase==="pre"?await db.prepare("SELECT draft,published,updated FROM fp_gazette_pre WHERE day=?").bind(day).first():await db.prepare("SELECT payload AS draft,updated FROM fp_gazette_drafts WHERE day=?").bind(day).first();
  if(!row?.draft||row.published)continue;
@@ -1229,7 +1246,7 @@ export async function fpGazetteScheduled(env){
  if(!(await db.prepare("SELECT enabled FROM fp_gazette_schedule WHERE id=1").first())?.enabled)return;
  const now=Date.now(),next=await db.prepare("SELECT day,kickoff FROM fp_deadlines WHERE day BETWEEN 1 AND 21 AND kickoff>? ORDER BY kickoff LIMIT 1").bind(now).first();
  const last=await db.prepare("SELECT day FROM fp_results WHERE confirmed=1 AND day BETWEEN 1 AND 21 GROUP BY day HAVING COUNT(*)=4 ORDER BY day DESC LIMIT 1").first();
- const plan=await fpEditorialPlan(db);await fpGazetteAutoPublish(db,plan,now);if(!env.AI)return;const candidates=[];if(next&&plan[next.day]?.pre&&now>=plan[next.day].pre.prepare)candidates.push({day:next.day,phase:"pre"});if(last){const w=plan[last.day];if(w?.post&&!w.post.mergedInto&&now>=w.post.prepare)candidates.push({day:last.day,phase:"post"});}
+ const plan=await fpEditorialPlan(db);await fpGazetteAutoPublish(db,plan,now);if(!env.AI)return;const candidates=[];if(next&&plan[next.day]?.pre&&!plan[next.day].pre.weekly&&now>=plan[next.day].pre.prepare)candidates.push({day:next.day,phase:"pre"});if(last){const w=plan[last.day];if(w?.post&&!w.post.weekly&&!w.post.mergedInto&&now>=w.post.prepare)candidates.push({day:last.day,phase:"post"});}
  for(const {day,phase} of candidates){
  const exists=phase==="pre"?await db.prepare("SELECT day FROM fp_gazette_pre WHERE day=? AND (draft IS NOT NULL OR published IS NOT NULL)").bind(day).first():await db.prepare("SELECT day FROM fp_gazette_drafts WHERE day=? UNION SELECT day FROM fp_gazette_editions WHERE day=?").bind(day,day).first();
  if(exists)continue;
@@ -1284,7 +1301,7 @@ if(path==="/api/auth/press"){
  const windows=await fpEditorialPlan(db);let totals=[],guestTotal=0;
  if(admin){const accounts=(await db.prepare(accountSQL).all()).results;const guests=new Set(accounts.filter(x=>x.enabled&&!hasTeam(x.username)).map(x=>x.username));guestTotal=guests.size;const entries=(await db.prepare("SELECT day,phase,username FROM fp_press WHERE season=?").bind(season).all()).results;
  for(const [key,phases] of Object.entries(windows))for(const [phase,w] of Object.entries(phases)){if(!w||w.mergedInto)continue;const day=Number(key),unique=new Set(entries.filter(r=>(r.day===day&&r.phase===phase)||(w.extraordinary&&r.day===w.extraordinary.previousDay&&r.phase==="post")).map(r=>r.username));totals.push({day,phase,n:[...unique].filter(hasTeam).length,guests:[...unique].filter(n=>guests.has(n)).length});}}
- const own=(await db.prepare("SELECT day,phase,status FROM fp_press WHERE season=? AND username=?").bind(season,u.username).all()).results;let interviewResults=[];if(u.team){try{const results=await db.prepare("SELECT day,home,away,hg,ag FROM fp_results WHERE confirmed=1 AND (lower(home)=? OR lower(away)=?) ORDER BY day").bind(String(u.team).toLowerCase(),String(u.team).toLowerCase()).all();interviewResults=results.results;}catch{}}
+ const own=(await db.prepare("SELECT day,phase,status FROM fp_press WHERE season=? AND username=?").bind(season,u.username).all()).results;let interviewResults=[];if(u.team){try{const results=await db.prepare("SELECT day,home,away,hg,ag,hf,af FROM fp_results WHERE confirmed=1 AND (lower(home)=? OR lower(away)=?) ORDER BY day").bind(String(u.team).toLowerCase(),String(u.team).toLowerCase()).all();interviewResults=results.results;}catch{}}
  return json({rows:q.results,admin,profile:u.team?"fantallenatore":"spettatore",season,windows,own,interviewResults,...(admin?{totals,guestTotal}:{}),serverNow:Date.now()});
  }
  if(req.method!=="POST")return json({error:"Metodo non consentito"},405);
