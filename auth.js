@@ -943,7 +943,14 @@ async function fpValidationPreview(db,day){
  const input=await fpRoundInputs(db,day);
  if(day===1){const rows=(await db.prepare("SELECT * FROM fp_results WHERE day=1 ORDER BY match_no").all()).results;const snap=await archivePayload(db,day,rows);if(snap.reconstructed&&snap.complete&&snap.source)return {ready:true,rows,legacy:true};}
  if(!input.deadline||input.deadline.kickoff>Date.now())return {ready:false,reason:"Consegne non chiuse",rows:[]};
- if(!fpRealVotesComplete(input,day))return {ready:false,reason:"Voti reali incompleti: acquisire soltanto i dati mancanti o correggere gli abbinamenti",rows:[]};
+ if(!fpRealVotesComplete(input,day)){
+ const serieDay=day+11,d=input.daily||{},direct=d.imports?.["g"+serieDay+"ExcelDirect"],teams=new Set(direct?.teams||[]),fixtures=fpSimSerieFixtures[day-1]||[];
+ const missingTeams=[...new Set(fixtures.flat())].filter(t=>!teams.has(t));
+ const missingPlayers=input.roster.filter(p=>!Array.isArray(input.history.get(String(p.id)))).map(p=>({name:p.name,team:p.team,owner:p.owner||null}));
+ const describe=x=>typeof x==="string"?x:JSON.stringify(x);
+ const diagnostics={serieDay,importedThrough:d.through||0,completedThrough:completedStatsThrough(d),officialImport:direct?.real===true,hasDirectImport:!!direct,missingTeams,missingPlayers,unmatched:(direct?.unmatched||[]).map(describe),ambiguous:(direct?.ambiguous||[]).map(describe),unresolvedPenalties:(direct?.unresolvedPenalties||[]).map(describe),rosterCount:input.roster.length,fixtureCount:fixtures.length};
+ return {ready:false,reason:"Voti reali incompleti",rows:[],diagnostics};
+ }
  if(pendingPenaltyCases(input.daily).some(p=>p.day===day+11&&input.daily.penaltyReviews?.[p.key]?.length!==p.extra))return {ready:false,reason:"Prima assegnare i bonus rigori non subiti",rows:[]};
  const progress=fpRoundProgress(input,day),rows=fpProject(day,progress),ready=rows.every(r=>r.complete)&&Object.keys(progress).length===8;
  return {ready,reason:ready?null:"Formazioni o voti reali incompleti",rows,progress};
