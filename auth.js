@@ -379,23 +379,17 @@ function calculateSheetProgressCore(p,votes){
  const candidates=(p.modules||[]).map((m,index)=>{const sizes=[1,...m.split("-").map(Number)];if(sizes.length!==4||sizes.reduce((a,b)=>a+b,0)!==11)return null;const xi={},reserve={},covered={};
  for(let i=0;i<4;i++){const k=roles[i],list=pool[k],n=sizes[i],rank=order[k].filter(id=>must.has(id)).concat(list.filter(id=>!must.has(id)&&started(id)),list.filter(id=>!must.has(id)&&!started(id)));xi[k]=rank.slice(0,n);reserve[k]=list.filter(id=>!xi[k].includes(id));covered[k]=xi[k].length===n&&xi[k].every(id=>started(id)&&valid(id))&&(reserve[k].some(started)||(k!=="P"&&(p.departments?.[k]||[]).includes(n)))}
  const ids=roles.flatMap(k=>xi[k]);return {index,xi,reserve,covered,count:ids.filter(valid).length,full:roles.slice(1).every(k=>covered[k]),must:ids.filter(id=>must.has(id)).length,starts:ids.filter(id=>started(id)&&valid(id)).length,protected:roles.slice(1).map(k=>{const counts=p.departments?.[k]||[],n=xi[k].length;return counts.includes(n)&&xi[k].every(id=>started(id)&&valid(id))?counts.length-counts.indexOf(n):0;})};}).filter(Boolean);
- // First pass: eleven real starters plus one real starter in each outfield reserve,
- // with only explicitly selected tactical exceptions allowed to waive the reserve.
- // Incomplete coverage may never outrank a fully covered ordinary module.
+ // Preserve explicit individual and tactical exceptions first. Within the
+ // permitted modules a real starter is never sacrificed just to gain coverage.
  const cmpProtected=(a,b)=>b.protected[2]-a.protected[2]||b.protected[1]-a.protected[1]||b.protected[0]-a.protected[0];
- const complete=candidates.filter(c=>c.full&&c.count===11);
  const bestMust=Math.max(0,...candidates.map(c=>c.must));
  const eligible=candidates.filter(c=>c.must===bestMust);
- const bestCount=Math.max(0,...eligible.map(c=>c.count));
- const playable=eligible.filter(c=>c.count===bestCount);
- // Explicit tactical preferences (e.g. three actual starting forwards) can
- // override ordinary coverage, but only if explicitly configured.
- const preferred=playable.slice().sort(cmpProtected)[0];
- const tactical=preferred?playable.filter(c=>cmpProtected(c,preferred)===0):playable;
- const fullyCovered=tactical.filter(c=>complete.includes(c));
- const shortlist=fullyCovered.length?fullyCovered:tactical;
- shortlist.sort((a,b)=>fullyCovered.length?a.index-b.index:
-  roles.slice(1).filter(k=>b.covered[k]).length-roles.slice(1).filter(k=>a.covered[k]).length||a.index-b.index);
+ const preferred=eligible.slice().sort(cmpProtected)[0];
+ const tactical=preferred?eligible.filter(c=>cmpProtected(c,preferred)===0):eligible;
+ const bestStarts=Math.max(0,...tactical.map(c=>c.starts));
+ const shortlist=tactical.filter(c=>c.starts===bestStarts);
+ const changesCovered=c=>roles.slice(1).filter(k=>c.covered[k]).length;
+ shortlist.sort((a,b)=>bestStarts===11?changesCovered(b)-changesCovered(a)||a.index-b.index:a.index-b.index);
  candidates.splice(0,candidates.length,...shortlist);
  const c=candidates[0];if(!c)return {initial:null,final:null,initialTotal:null,finalTotal:null,votes:fv,initialIds:[],finalIds:[],provisional:true};
  const initialIds=roles.flatMap(k=>c.xi[k]).filter(valid),changes=[],reserveIds=[];
@@ -442,8 +436,8 @@ function fpPossibleFinModules(p,votes,mods){
   }
   return false;
  };
- const possible=mods.filter(b=>!mods.some(a=>a!==b&&dominates(a,b)));
- return possible.length?possible:mods;
+ // Retain every possible module: old dominance assumes valid-vote count outranks real starters.
+ return mods;
 }
 // Late-round FIN: use the actual module selector for every remaining presence
 // combination. Unknown vote magnitudes are never guessed for certification.
