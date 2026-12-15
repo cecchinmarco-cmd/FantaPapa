@@ -65,7 +65,12 @@ if(["/apple-touch-icon.png","/apple-touch-icon-precomposed.png","/favicon.ico","
  let pdf="%PDF-1.4\n";const offsets=[0];for(const [i,o] of objs.entries()){offsets.push(pdf.length);pdf+=(i+1)+" 0 obj\n"+o+"\nendobj\n";}const start=pdf.length;pdf+="xref\n0 6\n0000000000 65535 f \n"+offsets.slice(1).map(x=>String(x).padStart(10,"0")+" 00000 n \n").join("")+"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n"+start+"\n%%EOF\n";
  return new Response(pdf,{headers:{"Content-Type":"application/pdf","Content-Disposition":"attachment; filename=fantapapa-test.pdf"}});
  }
- return env.ASSETS.fetch(request);
+ const asset=await env.ASSETS.fetch(request);
+ if((asset.headers.get("content-type")||"").includes("text/html")){
+  const headers=new Headers(asset.headers);headers.set("Cache-Control","no-store, max-age=0, must-revalidate");headers.set("Pragma","no-cache");headers.delete("ETag");
+  return new Response(asset.body,{status:asset.status,statusText:asset.statusText,headers});
+ }
+ return asset;
 }};
 function fpBrandPng(size){
  const glyphs={F:["11111","10000","10000","11110","10000","10000","10000"],a:["00000","01110","00001","01111","10001","10001","01111"],n:["00000","10110","11001","10001","10001","10001","10001"],t:["00100","00100","11111","00100","00100","00100","00011"],P:["11110","10001","10001","11110","10000","10000","10000"],p:["00000","11110","10001","10001","11110","10000","10000"]};
