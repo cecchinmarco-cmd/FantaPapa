@@ -869,7 +869,7 @@ async function fpRoundCycle(req,env){
   forms[owner]={order,modules:["3-4-3","4-3-3","4-4-2","3-5-2","5-3-2","4-5-1","5-4-1"],exceptions:[],departments:{},pairs:[]};
  }
  // The baseline contains only public roster information. Never cache private formation outputs.
- const own=typeof u.team==="string"?u.team.toLowerCase():null,actual=own&&input.owners[own]&&forms[own]?input.owners[own]:null;
+ const editorial=new URL(req.url).searchParams.get("editorial")==="1";if(editorial&&u.level!==3)return json({error:"Accesso riservato"},403);const own=!editorial&&typeof u.team==="string"?u.team.toLowerCase():null,actual=own&&input.owners[own]&&forms[own]?input.owners[own]:null;
  const key=JSON.stringify([day,roster.map(p=>{const q=profiles.get(p.id);return [p.id,p.owner,p.role,p.name,q.n,q.mean,q.starter,q.sub,q.votes,availability.get(p.id)||""]})]);
  const build=(match,selected)=>{
   const v=fpProbabilityEstimate(day,selected,roster,match,{objective:"win",preview:true},profiles);
@@ -891,7 +891,7 @@ async function fpRoundCycle(req,env){
   if(actual){const selected={...forms,[own]:actual};result=result.map(m=>m.match.some(n=>n.toLowerCase()===own)?{...build(m.match,selected),personalized:own}:m);}
  }catch(e){console.error("Pronostico",e);return json({error:"Pronostico non disponibile: "+e.message},409);}
 
- return json({day,phase:"forecast",kickoff,matches:result});
+ return json({day,phase:"forecast",kickoff,generatedAt:now,editorial,matches:result});
 }
 const fpLiveProbabilityCache=new Map();
 async function fpSimApi(req,db,env){
