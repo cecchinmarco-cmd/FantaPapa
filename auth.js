@@ -853,7 +853,7 @@ function fpProbMatch(name,team,roster){
  const ranked=pool.map(p=>({p,n:score(p)})).sort((a,b)=>b.n-a.n);return ranked[0]?.n>=20&&ranked[0].n>(ranked[1]?.n??-1)?ranked[0].p:null;
 }
 function fpProbField(v,key,seen=new Set(),depth=0){
- if(v==null||depth>8)return null;if(typeof v==="object"){if(seen.has(v))return null;seen.add(v);if(Array.isArray(v[key]))return v[key];for(const q of Array.isArray(v)?v:Object.values(v)){const hit=fpProbField(q,key,seen,depth+1);if(hit)return hit;}}return null;
+ if(v==null||depth>8)return null;if(typeof v==="object"){if(seen.has(v))return null;seen.add(v);if(Array.isArray(v[key]))return v[key].map(x=>typeof x==="object"&&x!==null?x.value??x.text??"":x).filter(x=>typeof x==="string"&&x.trim());if(Array.isArray(v[key]?.value))return v[key].value.map(x=>typeof x==="object"&&x!==null?x.value??x.text??"":x).filter(x=>typeof x==="string"&&x.trim());for(const q of Array.isArray(v)?v:Object.values(v)){const hit=fpProbField(q,key,seen,depth+1);if(hit)return hit;}}return null;
 }
 async function fpGazzettaProbablesApi(req,env){
  const db=env.DB,u=await permissions(db,await session(req,db));if(!u||!u.views.includes("formazione"))return json({error:"Non autorizzato"},403);
@@ -875,6 +875,7 @@ async function fpGazzettaProbablesApi(req,env){
   const lineup=fpProbField(ai,"lineups")||[],ballots=fpProbField(ai,"ballots")||[],rows=new Map(),unmatched=[];
   for(const rawLine of lineup){const bits=String(rawLine).split("|").map(x=>x.trim()),team=fpProbTeam(bits[0]),name=bits[1],status=/^P/i.test(bits[2]||"")?"panchina":"titolare",p=fpProbMatch(name,team,roster);if(!p){if(name)unmatched.push(String(rawLine));continue}rows.set(String(p.id),{id:String(p.id),name:p.name,team:p.team,owner:p.owner,role:p.role,status,ballot:""});}
   for(const rawLine of ballots){const bits=String(rawLine).split("|").map(x=>x.trim()),team=fpProbTeam(bits.shift()),people=[];while(bits.length){const name=bits.shift(),percentage=(bits.shift()||"").replace(/\s/g,"");if(name)people.push({name,percentage});}if(people.length<2){unmatched.push(String(rawLine));continue}const label=people.map(x=>x.name+(x.percentage?" "+x.percentage.replace(/%?$/,"%"):"")).join(" – ");for(const x of people){const p=fpProbMatch(x.name,team,roster);if(!p){unmatched.push(team+"|"+x.name);continue}const old=rows.get(String(p.id))||{id:String(p.id),name:p.name,team:p.team,owner:p.owner,role:p.role,status:"ballottaggio",ballot:""};old.status="ballottaggio";old.ballot=label;rows.set(String(p.id),old);}}
+  if(!lineup.length||!rows.size)return json({error:"Lettura non riuscita: nessun calciatore riconosciuto nei due screenshot. Nessun dato pubblicato."},422);
   const out=[...rows.values()].sort((a,b)=>String(a.owner).localeCompare(String(b.owner))||"PDCA".indexOf(a.role)-"PDCA".indexOf(b.role)||a.name.localeCompare(b.name));return json({day:b.day,serieDay:b.day+11,rows:out,unmatched:[...new Set(unmatched)].slice(0,100),lineupCount:lineup.length,ballotCount:ballots.length});
  }
  if(b.action==="publish"){
