@@ -861,18 +861,19 @@ async function fpGazzettaProbablesApi(req,env){
  if(req.method==="GET"){if(!Number.isInteger(day)||day<1||day>21)return json({error:"Giornata non valida"},400);const row=await db.prepare("SELECT payload,updated FROM fp_gazzetta_probables WHERE day=?").bind(day).first();if(!row)return json({available:false,day,serieDay:day+11});const payload=JSON.parse(row.payload);return json({available:true,...payload,updated:row.updated});}
  if(u.level!==3)return json({error:"Accesso riservato all’amministratore"},403);
  if(req.method!=="POST"||req.headers.get("Origin")!==url.origin)return json({error:"Richiesta non consentita"},403);
- const raw=await req.text();if(raw.length>1600000)return json({error:"Screenshot troppo pesanti"},413);let b;try{b=JSON.parse(raw)}catch{return json({error:"Dati non validi"},400)}
+ const raw=await req.text();if(raw.length>6000000)return json({error:"Screenshot troppo pesanti"},413);let b;try{b=JSON.parse(raw)}catch{return json({error:"Dati non validi"},400)}
  if(!Number.isInteger(b.day)||b.day<1||b.day>21)return json({error:"Giornata non valida"},400);
  const snap=await db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first(),roster=JSON.parse(snap?.payload||'{"players":[]}').players;
  if(b.action==="extract"){
   if(!env.AI)return json({error:"Lettura immagini non disponibile"},503);
-  if(!Array.isArray(b.images)||b.images.length!==2||b.images.some(x=>typeof x!=="string"||!/^data:image\/(?:jpeg|png|webp);base64,/.test(x)))return json({error:"Carica entrambi gli screenshot"},400);
+  if(!Array.isArray(b.images)||![2,10].includes(b.images.length)||b.images.some(x=>typeof x!=="string"||!/^data:image\/(?:jpeg|png|webp);base64,/.test(x)))return json({error:"Carica entrambi gli screenshot"},400);
   const teams=[...new Set(roster.map(p=>p.team))].sort().join(", ");
-  let ai;try{ai=await env.AI.run("@cf/cloudflare/clairic",{model:"clairic",images:b.images,fields:{
+  const fields={
    lineups:{type:"list",items:"text",instructions:"Trascrivi tutti i calciatori mostrati nelle probabili formazioni e nelle PANCHINE. Una riga per calciatore, formato obbligatorio CODICESQUADRA|NOME COMPLETO|T oppure CODICESQUADRA|NOME COMPLETO|P. T significa schierato nel campo come probabile titolare, P significa elencato in panchina. Usa solo questi codici squadra: "+teams+". Non inventare nomi e non correggere la fonte."},
    ballots:{type:"list",items:"text",instructions:"Trascrivi esclusivamente ogni riga sotto la voce BALLOTTAGGI. Formato obbligatorio CODICESQUADRA|NOME1|PERCENTUALE1|NOME2|PERCENTUALE2, continuando con altre coppie se presenti. Mantieni esattamente nomi e percentuali stampati; nessuna stima e nessun commento."}
-  }});}catch(e){return json({error:"Lettura screenshot non riuscita: "+String(e.message||e).slice(0,180)},502)}
-  const lineup=fpProbField(ai,"lineups")||[],ballots=fpProbField(ai,"ballots")||[],rows=new Map(),unmatched=[];
+  };
+  let results;try{results=[];for(let i=0;i<b.images.length;i+=3){const batch=await Promise.all(b.images.slice(i,i+3).map(image=>env.AI.run("@cf/cloudflare/clairic",{model:"clairic",images:[image],fields})));results.push(...batch);}}catch(e){return json({error:"Lettura screenshot non riuscita: "+String(e.message||e).slice(0,180)},502)}
+  const lineup=results.flatMap(ai=>fpProbField(ai,"lineups")||[]),ballots=results.flatMap(ai=>fpProbField(ai,"ballots")||[]),rows=new Map(),unmatched=[];
   for(const rawLine of lineup){const bits=String(rawLine).split("|").map(x=>x.trim()),team=fpProbTeam(bits[0]),name=bits[1],status=/^P/i.test(bits[2]||"")?"panchina":"titolare",p=fpProbMatch(name,team,roster);if(!p){if(name)unmatched.push(String(rawLine));continue}rows.set(String(p.id),{id:String(p.id),name:p.name,team:p.team,owner:p.owner,role:p.role,status,ballot:""});}
   for(const rawLine of ballots){const bits=String(rawLine).split("|").map(x=>x.trim()),team=fpProbTeam(bits.shift()),people=[];while(bits.length){const name=bits.shift(),percentage=(bits.shift()||"").replace(/\s/g,"");if(name)people.push({name,percentage});}if(people.length<2){unmatched.push(String(rawLine));continue}const label=people.map(x=>x.name+(x.percentage?" "+x.percentage.replace(/%?$/,"%"):"")).join(" – ");for(const x of people){const p=fpProbMatch(x.name,team,roster);if(!p){unmatched.push(team+"|"+x.name);continue}const old=rows.get(String(p.id))||{id:String(p.id),name:p.name,team:p.team,owner:p.owner,role:p.role,status:"ballottaggio",ballot:""};old.status="ballottaggio";old.ballot=label;rows.set(String(p.id),old);}}
   const coveredTeams=new Set([...rows.values()].map(x=>x.team));if(rows.size<Math.ceil(roster.length*0.45)||coveredTeams.size<Math.ceil(new Set(roster.map(x=>x.team)).size*0.75))return json({error:"Lettura incompleta: riconosciuti "+rows.size+" calciatori su "+roster.length+" in rosa. Pubblicazione bloccata. Le immagini non sono state lette con sufficiente precisione."},422);
