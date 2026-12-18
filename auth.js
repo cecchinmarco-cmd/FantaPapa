@@ -871,8 +871,8 @@ async function fpGazzettaProbablesApi(req,env){
    const rows=[],unmatched=[];
    for(const p of roster){
     const t=parsed.teams.find(t=>t.team===fpProbTeam(p.team));if(!t)continue;
-    const n=fpProbNorm(p.name),candidates=t.players.filter(x=>{const q=fpProbNorm(x.name);return q===n||n.endsWith(" "+q)||q.endsWith(" "+n);});
-    const exact=candidates.filter(x=>fpProbNorm(x.name)===n),q=exact.length===1?exact[0]:candidates.length===1?candidates[0]:null;
+    const canonical=(name)=>{const k=fpProbNorm(String(name).replace(/[øØ]/g,"o")).replace(/ /g,"");const aliases={GEN:{leoostigard:"ostigard",ostigard:"ostigard",lostigard:"ostigard"},JUV:{nicogonzalez:"ngonzalez",nicolasgonzalez:"ngonzalez",ngonzalez:"ngonzalez"},LAZ:{romanoflorianim:"florianimussolini",romanoflorianimussolini:"florianimussolini",florianimussolini:"florianimussolini",rflorianimussolini:"florianimussolini",florianim:"florianimussolini"}};return aliases[t.team]?.[k]||k;};const n=fpProbNorm(p.name),key=canonical(p.name),candidates=t.players.filter(x=>{const q=fpProbNorm(x.name);return canonical(x.name)===key||q===n||n.endsWith(" "+q)||q.endsWith(" "+n);});
+    const exact=candidates.filter(x=>fpProbNorm(x.name)===n),alias=candidates.filter(x=>canonical(x.name)===key),q=exact.length===1?exact[0]:alias.length===1?alias[0]:candidates.length===1?candidates[0]:null;
     if(!q){unmatched.push(p.team+" | "+p.name);continue;}
     rows.push({id:String(p.id),name:p.name,team:p.team,owner:p.owner,role:p.role,status:q.status,ballot:q.ballot||"",percentage:q.percentage??null,detail:q.detail||"",starting:!!q.starting});
    }
