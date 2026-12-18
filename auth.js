@@ -864,9 +864,9 @@ async function fpGazzettaProbablesApi(req,env){
  const raw=await req.text();if(raw.length>6000000)return json({error:"Screenshot troppo pesanti"},413);let b;try{b=JSON.parse(raw)}catch{return json({error:"Dati non validi"},400)}
  if(!Number.isInteger(b.day)||b.day<1||b.day>21)return json({error:"Giornata non valida"},400);
  const snap=await db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first(),roster=JSON.parse(snap?.payload||'{"players":[]}').players;
- if(b.action==="extract"){
+ if(b.action==="extract"||b.action==="extract-part"){
   if(!env.AI)return json({error:"Lettura immagini non disponibile"},503);
-  if(!Array.isArray(b.images)||![2,10].includes(b.images.length)||b.images.some(x=>typeof x!=="string"||!/^data:image\/(?:jpeg|png|webp);base64,/.test(x)))return json({error:"Carica entrambi gli screenshot"},400);
+  if(!Array.isArray(b.images)||!(b.action==="extract-part"?b.images.length===1:[2,10].includes(b.images.length))||b.images.some(x=>typeof x!=="string"||!/^data:image\/(?:jpeg|png|webp);base64,/.test(x)))return json({error:"Carica entrambi gli screenshot"},400);
   const teams=[...new Set(roster.map(p=>p.team))].sort().join(", ");
   const fields={
    lineups:{type:"list",items:"text",instructions:"Trascrivi tutti i calciatori mostrati nelle probabili formazioni e nelle PANCHINE. Una riga per calciatore, formato obbligatorio CODICESQUADRA|NOME COMPLETO|T oppure CODICESQUADRA|NOME COMPLETO|P. T significa schierato nel campo come probabile titolare, P significa elencato in panchina. Usa solo questi codici squadra: "+teams+". Non inventare nomi e non correggere la fonte."},
@@ -876,6 +876,7 @@ async function fpGazzettaProbablesApi(req,env){
   const lineup=results.flatMap(ai=>fpProbField(ai,"lineups")||[]),ballots=results.flatMap(ai=>fpProbField(ai,"ballots")||[]),rows=new Map(),unmatched=[];
   for(const rawLine of lineup){const bits=String(rawLine).split("|").map(x=>x.trim()),team=fpProbTeam(bits[0]),name=bits[1],status=/^P/i.test(bits[2]||"")?"panchina":"titolare",p=fpProbMatch(name,team,roster);if(!p){if(name)unmatched.push(String(rawLine));continue}rows.set(String(p.id),{id:String(p.id),name:p.name,team:p.team,owner:p.owner,role:p.role,status,ballot:""});}
   for(const rawLine of ballots){const bits=String(rawLine).split("|").map(x=>x.trim()),team=fpProbTeam(bits.shift()),people=[];while(bits.length){const name=bits.shift(),percentage=(bits.shift()||"").replace(/\s/g,"");if(name)people.push({name,percentage});}if(people.length<2){unmatched.push(String(rawLine));continue}const label=people.map(x=>x.name+(x.percentage?" "+x.percentage.replace(/%?$/,"%"):"")).join(" – ");for(const x of people){const p=fpProbMatch(x.name,team,roster);if(!p){unmatched.push(team+"|"+x.name);continue}const old=rows.get(String(p.id))||{id:String(p.id),name:p.name,team:p.team,owner:p.owner,role:p.role,status:"ballottaggio",ballot:""};old.status="ballottaggio";old.ballot=label;rows.set(String(p.id),old);}}
+  if(b.action==="extract-part")return json({rows:[...rows.values()],unmatched:[...new Set(unmatched)].slice(0,100),lineupCount:lineup.length,ballotCount:ballots.length,rosterCount:roster.length,teamCount:new Set(roster.map(x=>x.team)).size});
   const coveredTeams=new Set([...rows.values()].map(x=>x.team));if(rows.size<Math.ceil(roster.length*0.45)||coveredTeams.size<Math.ceil(new Set(roster.map(x=>x.team)).size*0.75))return json({error:"Lettura incompleta: riconosciuti "+rows.size+" calciatori su "+roster.length+" in rosa. Pubblicazione bloccata. Le immagini non sono state lette con sufficiente precisione."},422);
   const out=[...rows.values()].sort((a,b)=>String(a.owner).localeCompare(String(b.owner))||"PDCA".indexOf(a.role)-"PDCA".indexOf(b.role)||a.name.localeCompare(b.name));return json({day:b.day,serieDay:b.day+11,rows:out,unmatched:[...new Set(unmatched)].slice(0,100),lineupCount:lineup.length,ballotCount:ballots.length});
  }
