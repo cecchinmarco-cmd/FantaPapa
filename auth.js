@@ -878,7 +878,7 @@ async function fpRoundCycle(req,env){
    const sizes=[1,...mode.split("-").map(Number)];
    return ["P","D","C","A"].flatMap((role,k)=>{
     const ordered=(f.order[role]||[]).map(String),ranked=ordered.slice().sort((a,b)=>(v.xiCounts[j][b]||0)-(v.xiCounts[j][a]||0)||ordered.indexOf(a)-ordered.indexOf(b)),xi=new Set(ranked.slice(0,sizes[k]));
-    return ordered.map(id=>{const p=roster.find(x=>x.id===id&&x.owner===owner),q=profiles.get(id);return p&&q?{id,name:p.name,role,mean:Math.round(q.mean*100)/100,starter:Math.round(q.starter*100),xi:xi.has(id),n:q.n}:null}).filter(Boolean);
+    return ordered.map(id=>{const p=roster.find(x=>x.id===id&&x.owner===owner),q=profiles.get(id);return p&&q?{id,name:p.name,role,mean:Math.round(q.mean*100)/100,starter:Math.round(q.starter*100),xi:xi.has(id),n:q.n,status:availability.get(id)||null}:null}).filter(Boolean);
    });
   }),modules:v.modules.map(x=>Object.entries(x).sort((a,b)=>b[1]-a[1])[0]?.[0]||null)};
  };
@@ -1204,6 +1204,25 @@ async function fpGazetteLayoutStatements(db,day,phase,at,layout){
  const out=[];for(let i=0;i<layout.length;i+=200000)out.push(db.prepare("INSERT INTO fp_gazette_layout VALUES (?,?,?,?,?)").bind(day,phase,at,i/200000,layout.slice(i,i+200000)));
  return out;
 }
+
+function fpGazetteNextSnapshot(day,raw){
+ if(!Number.isInteger(day)||day<1||day>21)return null;
+ const fixtures=fpSimFantaFixtures[day-1]||[],validNum=(x,min,max)=>typeof x==="number"&&Number.isFinite(x)&&x>=min&&x<=max;
+ const same=(x,y)=>String(x||"").toLowerCase()===String(y||"").toLowerCase();
+ const found=raw?.day===day&&Array.isArray(raw.matches)?raw.matches:[];
+ return {day,matches:fixtures.map(match=>{
+  const m=found.find(x=>Array.isArray(x?.match)&&x.match.length===2&&same(x.match[0],match[0])&&same(x.match[1],match[1])&&!x.personalized);
+  if(!m)return {match};
+  const players=[0,1].map(k=>(Array.isArray(m.players?.[k])?m.players[k]:[]).slice(0,25).filter(p=>p&&typeof p.name==="string"&&p.name.trim()&&["P","D","C","A"].includes(p.role)&&validNum(p.n,0,100)).map(p=>({name:p.name.trim().slice(0,90),role:p.role,n:p.n,xi:p.xi===true,status:["injured","suspended","doubt"].includes(p.status)?p.status:null})));
+  return {match,players,modules:[0,1].map(k=>typeof m.modules?.[k]==="string"&&/^[345]-[345]-[123]$/.test(m.modules[k])?m.modules[k]:null),outcomes:Array.isArray(m.outcomes)&&m.outcomes.length===3&&m.outcomes.every(x=>validNum(x,0,100))?m.outcomes:null,scores:(Array.isArray(m.scores)?m.scores:[]).filter(x=>typeof x?.score==="string"&&/^\d{1,2}\s*[-–—]\s*\d{1,2}$/.test(x.score)&&validNum(x.pct,0,100)).slice(0,30).map(x=>({score:x.score,pct:x.pct}))};
+ })};
+}
+async function fpGazetteNextBaseline(db,day){
+ if(day>21)return null;
+ try{const row=await db.prepare("SELECT payload FROM fp_forecast_baseline WHERE day=?").bind(day).first();if(row)return fpGazetteNextSnapshot(day,{day,matches:JSON.parse(row.payload)});}catch{}
+ return fpGazetteNextSnapshot(day,null);
+}
+
 async function fpGazetteFrozenEvidence(db,day){
  if(day<1)return null;
  const e=await gazetteEvidence(db,day);
@@ -1239,7 +1258,7 @@ async function fpGazetteAutoPublish(db,plan,now){
  try{
  const articles=d.articles.map(({tag,title,subtitle,body})=>({tag,title,subtitle,body,image:null,imageCaption:"",imageCredit:""}));
  const edition=phase==="pre"?{day,phase,extraordinary:d.extraordinary||null,kickoff:d.kickoff,articles,publishedAt:now,automatic:true}:{articles,photo:null,playerStories:d.playerStories||null,modules:{chronicle:true,coach:true,players:true,regrets:true},publishedAt:now,automatic:true};
- edition.archiveVersion=1;edition.frozen=await fpGazetteFrozenEvidence(db,phase==="post"?day:day-1);
+ edition.archiveVersion=1;edition.frozen=await fpGazetteFrozenEvidence(db,phase==="post"?day:day-1);if(phase==="post")edition.nextPreview=await fpGazetteNextBaseline(db,day+1);
  const payload=JSON.stringify(edition);
  const sql=phase==="pre"?"UPDATE fp_gazette_pre SET published=?,updated=? WHERE day=? AND published IS NULL AND draft=? AND updated=? AND EXISTS (SELECT 1 FROM fp_gazette_autopublish WHERE id=1 AND enabled=1) AND EXISTS (SELECT 1 FROM fp_deadlines WHERE day=? AND kickoff=? AND kickoff>?)":"INSERT OR IGNORE INTO fp_gazette_editions(day,payload,updated) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM fp_gazette_drafts WHERE day=? AND payload=? AND updated=?) AND EXISTS (SELECT 1 FROM fp_gazette_autopublish WHERE id=1 AND enabled=1) AND (SELECT COUNT(*) FROM fp_results WHERE day=? AND confirmed=1)=4 AND (SELECT MAX(updated) FROM fp_results WHERE day=? AND confirmed=1)<=?";
  const stmt=phase==="pre"?db.prepare(sql).bind(payload,now,day,row.draft,row.updated,day,d.kickoff,now):db.prepare(sql).bind(day,payload,now,day,row.draft,row.updated,day,day,row.updated);
@@ -1426,7 +1445,7 @@ if(path==="/api/auth/gazette-edition"){
  if(!Array.isArray(input.articles)||!input.articles.length||input.articles.length>30||!input.articles.every(x=>x&&["tag","title","body"].every(k=>typeof x[k]==="string"&&x[k].length<=4500)&&(x.subtitle===undefined||typeof x.subtitle==="string"&&x.subtitle.length<=4500)))return json({error:"Edizione non valida"},400);
  const photo=typeof input.photo==="string"&&/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(input.photo)?input.photo:null;
  const savedDraft=await db.prepare("SELECT payload FROM fp_gazette_drafts WHERE day=?").bind(day).first();let playerStories=null;try{playerStories=JSON.parse(savedDraft?.payload||"null")?.playerStories||null}catch{}const edition={articles:input.articles.map(({tag,title,body,subtitle,image,imageCaption,imageCredit})=>({tag,title,body,subtitle:subtitle||"",image:typeof image==="string"&&image.length<=250000&&/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(image)?image:null,imageCaption:typeof imageCaption==="string"?imageCaption.slice(0,240):"",imageCredit:typeof imageCredit==="string"?imageCredit.slice(0,240):""})),photo,playerStories,modules:Object.fromEntries(["chronicle","coach","players","regrets"].map(k=>[k,input.modules?.[k]!==false]))};
- edition.archiveVersion=1;edition.publishedAt=Date.now();edition.frozen=await fpGazetteFrozenEvidence(db,day);const layout=await fpGazetteLayoutStatements(db,day,"post",edition.publishedAt,input.layout);if(layout.length)edition.layoutVersion=1;const payload=JSON.stringify(edition);if(new TextEncoder().encode(payload).length>1500000)return json({error:"Edizione troppo pesante"},413);await db.batch([...layout,db.prepare("INSERT INTO fp_gazette_editions VALUES (?,?,?) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload,updated=excluded.updated").bind(day,payload,edition.publishedAt)]);return json({edition});
+ edition.archiveVersion=1;edition.publishedAt=Date.now();edition.frozen=await fpGazetteFrozenEvidence(db,day);edition.nextPreview=input.nextPreview?.day===day+1?fpGazetteNextSnapshot(day+1,input.nextPreview):await fpGazetteNextBaseline(db,day+1);const layout=await fpGazetteLayoutStatements(db,day,"post",edition.publishedAt,input.layout);if(layout.length)edition.layoutVersion=1;const payload=JSON.stringify(edition);if(new TextEncoder().encode(payload).length>1500000)return json({error:"Edizione troppo pesante"},413);await db.batch([...layout,db.prepare("INSERT INTO fp_gazette_editions VALUES (?,?,?) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload,updated=excluded.updated").bind(day,payload,edition.publishedAt)]);return json({edition});
 }
 if(path==="/api/auth/gazette-schedule"){
  const u=await permissions(db,await session(req,db));if(u?.level!==3)return json({error:"Accesso riservato"},403);
