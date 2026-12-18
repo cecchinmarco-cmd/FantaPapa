@@ -1,3 +1,4 @@
+import {parseProbables} from "./gazzetta-probables.mjs";
 import {parseGazzetta,matchGazzetta} from "./gazzetta-availability.mjs";
 const enc=new TextEncoder();
 const hex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,"0")).join("");
@@ -864,6 +865,20 @@ async function fpGazzettaProbablesApi(req,env){
  const raw=await req.text();if(raw.length>6000000)return json({error:"Screenshot troppo pesanti"},413);let b;try{b=JSON.parse(raw)}catch{return json({error:"Dati non validi"},400)}
  if(!Number.isInteger(b.day)||b.day<1||b.day>21)return json({error:"Giornata non valida"},400);
  const snap=await db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first(),roster=JSON.parse(snap?.payload||'{"players":[]}').players;
+ if(b.action==="extract-text"){
+   let parsed;try{parsed=parseProbables(b.text,fpProbTeamAliases)}catch(e){return json({error:e.message},422)}
+   if(parsed.serieDay!==b.day+11)return json({error:"Il testo è della "+parsed.serieDay+"ª di Serie A, non della "+(b.day+11)+"ª."},400);
+   const rows=[],unmatched=[];
+   for(const p of roster){
+    const t=parsed.teams.find(t=>t.team===fpProbTeam(p.team));if(!t)continue;
+    const n=fpProbNorm(p.name),candidates=t.players.filter(x=>{const q=fpProbNorm(x.name);return q===n||n.endsWith(" "+q)||q.endsWith(" "+n);});
+    const exact=candidates.filter(x=>fpProbNorm(x.name)===n),q=exact.length===1?exact[0]:candidates.length===1?candidates[0]:null;
+    if(!q){unmatched.push(p.team+" | "+p.name);continue;}
+    rows.push({id:String(p.id),name:p.name,team:p.team,owner:p.owner,role:p.role,status:q.status,ballot:q.ballot||"",percentage:q.percentage??null,detail:q.detail||"",starting:!!q.starting});
+   }
+   if(rows.length<Math.ceil(roster.length*.45)||new Set(rows.map(x=>x.team)).size<Math.ceil(new Set(roster.map(x=>x.team)).size*.75))return json({error:"Riconoscimento incompleto: "+rows.length+" calciatori. Nessun dato pubblicato."},422);
+   return json({day:b.day,serieDay:parsed.serieDay,rows,unmatched,warnings:parsed.warnings,sourceUpdated:parsed.sourceUpdated,teams:parsed.teams.map(({team,module,starters})=>({team,module,starters})),lineupCount:220});
+  }
  if(b.action==="extract"||b.action==="extract-part"){
   if(!env.AI)return json({error:"Lettura immagini non disponibile"},503);
   if(!Array.isArray(b.images)||!(b.action==="extract-part"?b.images.length===1:[2,10].includes(b.images.length))||b.images.some(x=>typeof x!=="string"||!/^data:image\/(?:jpeg|png|webp);base64,/.test(x)))return json({error:"Carica entrambi gli screenshot"},400);
@@ -882,8 +897,8 @@ async function fpGazzettaProbablesApi(req,env){
  }
  if(b.action==="publish"){
   if(!Array.isArray(b.rows)||b.rows.length<Math.ceil(roster.length*0.45)||b.rows.length>250||new Set(b.rows.map(x=>roster.find(p=>String(p.id)===String(x.id))?.team).filter(Boolean)).size<Math.ceil(new Set(roster.map(p=>p.team)).size*0.75))return json({error:"Dati delle probabili non validi"},400);const byId=new Map(roster.map(p=>[String(p.id),p])),seen=new Set(),clean=[];
-  for(const x of b.rows){const p=byId.get(String(x.id));if(!p||seen.has(String(p.id))||!["titolare","panchina","ballottaggio"].includes(x.status)||typeof x.ballot!=="string"||x.ballot.length>300)return json({error:"Controlla i dati estratti"},400);seen.add(String(p.id));clean.push({id:String(p.id),name:p.name,team:p.team,owner:p.owner,role:p.role,status:x.status,ballot:x.status==="ballottaggio"?x.ballot.trim():""});}
-  const payload={day:b.day,serieDay:b.day+11,source:"La Gazzetta dello Sport",rows:clean};const now=Date.now();await db.prepare("INSERT INTO fp_gazzetta_probables VALUES (?,?,?,?) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload,updated=excluded.updated,actor=excluded.actor").bind(b.day,JSON.stringify(payload),now,u.username).run();await audit(db,u.username,"gazzetta_probables",JSON.stringify({day:b.day,rows:clean.length}));return json({ok:true,available:true,...payload,updated:now});
+  for(const x of b.rows){const p=byId.get(String(x.id));if(!p||seen.has(String(p.id))||!["titolare","panchina","ballottaggio","dubbio","indisponibile","squalificato"].includes(x.status)||typeof x.ballot!=="string"||x.ballot.length>300)return json({error:"Controlla i dati estratti"},400);seen.add(String(p.id));clean.push({id:String(p.id),name:p.name,team:p.team,owner:p.owner,role:p.role,status:x.status,ballot:x.ballot.trim(),percentage:Number.isFinite(x.percentage)&&x.percentage>=0&&x.percentage<=100?x.percentage:null,detail:String(x.detail||"").slice(0,200),starting:!!x.starting});}
+  const payload={day:b.day,serieDay:b.day+11,source:"La Gazzetta dello Sport",sourceUpdated:String(b.sourceUpdated||"").slice(0,120),teams:Array.isArray(b.teams)?b.teams.slice(0,20).filter(t=>t&&fpProbTeamAliases&&/^[A-Z]{3}$/.test(t.team)&&/^[\d-]+$/.test(t.module)&&Array.isArray(t.starters)&&t.starters.length===11).map(t=>({team:t.team,module:t.module,starters:t.starters.map(p=>({name:String(p.name||"").slice(0,100),number:Number(p.number)||0}))})):[],rows:clean};const now=Date.now();await db.prepare("INSERT INTO fp_gazzetta_probables VALUES (?,?,?,?) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload,updated=excluded.updated,actor=excluded.actor").bind(b.day,JSON.stringify(payload),now,u.username).run();await audit(db,u.username,"gazzetta_probables",JSON.stringify({day:b.day,rows:clean.length}));return json({ok:true,available:true,...payload,updated:now});
  }
  return json({error:"Operazione non valida"},400);
 }
