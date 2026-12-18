@@ -840,6 +840,50 @@ async function fpRoundFinished(env,day,kickoff,now=Date.now()){
 
  return {finished,source,finishedTeams};
 }
+
+async function fpGazzettaProbablesSchema(db){
+ await db.prepare("CREATE TABLE IF NOT EXISTS fp_gazzetta_probables (day INTEGER PRIMARY KEY,payload TEXT NOT NULL,updated INTEGER NOT NULL,actor TEXT NOT NULL)").run();
+}
+const fpProbTeamAliases={ATALANTA:"ATA",BOLOGNA:"BOL",CAGLIARI:"CAG",COMO:"COM",FIORENTINA:"FIO",FROSINONE:"FRO",GENOA:"GEN",INTER:"INT",JUVENTUS:"JUV",LAZIO:"LAZ",LECCE:"LEC",MILAN:"MIL",MONZA:"MON",NAPOLI:"NAP",PARMA:"PAR",ROMA:"ROM",SASSUOLO:"SAS",TORINO:"TOR",UDINESE:"UDI",VENEZIA:"VEN"};
+function fpProbTeam(x){const v=String(x||"").trim().toUpperCase().replace(/[^A-Z]/g,"");return fpProbTeamAliases[v]||v.slice(0,3)}
+function fpProbNorm(x){return String(x||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9 ]/g," ").replace(/\b(jr|junior|sr)\b/g," ").replace(/\s+/g," ").trim()}
+function fpProbMatch(name,team,roster){
+ const n=fpProbNorm(name),parts=n.split(" ").filter(Boolean),pool=roster.filter(p=>!team||p.team===team);if(!n||!pool.length)return null;
+ const score=p=>{const q=fpProbNorm(p.name),qp=q.split(" ");if(q===n)return 100;if(q.endsWith(" "+n)||n.endsWith(" "+q))return 90;const common=parts.filter(x=>qp.includes(x));return common.length?common.reduce((a,x)=>a+x.length,0)*5+(common.includes(parts.at(-1))?20:0)-Math.abs(qp.length-parts.length):0};
+ const ranked=pool.map(p=>({p,n:score(p)})).sort((a,b)=>b.n-a.n);return ranked[0]?.n>=20&&ranked[0].n>(ranked[1]?.n??-1)?ranked[0].p:null;
+}
+function fpProbField(v,key,seen=new Set(),depth=0){
+ if(v==null||depth>8)return null;if(typeof v==="object"){if(seen.has(v))return null;seen.add(v);if(Array.isArray(v[key]))return v[key];for(const q of Array.isArray(v)?v:Object.values(v)){const hit=fpProbField(q,key,seen,depth+1);if(hit)return hit;}}return null;
+}
+async function fpGazzettaProbablesApi(req,env){
+ const db=env.DB,u=await permissions(db,await session(req,db));if(!u||!u.views.includes("formazione"))return json({error:"Non autorizzato"},403);
+ await fpGazzettaProbablesSchema(db);const url=new URL(req.url),day=Number(url.searchParams.get("day"));
+ if(req.method==="GET"){if(!Number.isInteger(day)||day<1||day>21)return json({error:"Giornata non valida"},400);const row=await db.prepare("SELECT payload,updated FROM fp_gazzetta_probables WHERE day=?").bind(day).first();if(!row)return json({available:false,day,serieDay:day+11});const payload=JSON.parse(row.payload);return json({available:true,...payload,updated:row.updated});}
+ if(u.level!==3)return json({error:"Accesso riservato all’amministratore"},403);
+ if(req.method!=="POST"||req.headers.get("Origin")!==url.origin)return json({error:"Richiesta non consentita"},403);
+ const raw=await req.text();if(raw.length>1600000)return json({error:"Screenshot troppo pesanti"},413);let b;try{b=JSON.parse(raw)}catch{return json({error:"Dati non validi"},400)}
+ if(!Number.isInteger(b.day)||b.day<1||b.day>21)return json({error:"Giornata non valida"},400);
+ const snap=await db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first(),roster=JSON.parse(snap?.payload||'{"players":[]}').players;
+ if(b.action==="extract"){
+  if(!env.AI)return json({error:"Lettura immagini non disponibile"},503);
+  if(!Array.isArray(b.images)||b.images.length!==2||b.images.some(x=>typeof x!=="string"||!/^data:image\/(?:jpeg|png|webp);base64,/.test(x)))return json({error:"Carica entrambi gli screenshot"},400);
+  const teams=[...new Set(roster.map(p=>p.team))].sort().join(", ");
+  let ai;try{ai=await env.AI.run("@cf/cloudflare/clairic",{model:"clairic",images:b.images,fields:{
+   lineups:{type:"list",items:"text",instructions:"Trascrivi tutti i calciatori mostrati nelle probabili formazioni e nelle PANCHINE. Una riga per calciatore, formato obbligatorio CODICESQUADRA|NOME COMPLETO|T oppure CODICESQUADRA|NOME COMPLETO|P. T significa schierato nel campo come probabile titolare, P significa elencato in panchina. Usa solo questi codici squadra: "+teams+". Non inventare nomi e non correggere la fonte."},
+   ballots:{type:"list",items:"text",instructions:"Trascrivi esclusivamente ogni riga sotto la voce BALLOTTAGGI. Formato obbligatorio CODICESQUADRA|NOME1|PERCENTUALE1|NOME2|PERCENTUALE2, continuando con altre coppie se presenti. Mantieni esattamente nomi e percentuali stampati; nessuna stima e nessun commento."}
+  }});}catch(e){return json({error:"Lettura screenshot non riuscita: "+String(e.message||e).slice(0,180)},502)}
+  const lineup=fpProbField(ai,"lineups")||[],ballots=fpProbField(ai,"ballots")||[],rows=new Map(),unmatched=[];
+  for(const rawLine of lineup){const bits=String(rawLine).split("|").map(x=>x.trim()),team=fpProbTeam(bits[0]),name=bits[1],status=/^P/i.test(bits[2]||"")?"panchina":"titolare",p=fpProbMatch(name,team,roster);if(!p){if(name)unmatched.push(String(rawLine));continue}rows.set(String(p.id),{id:String(p.id),name:p.name,team:p.team,owner:p.owner,role:p.role,status,ballot:""});}
+  for(const rawLine of ballots){const bits=String(rawLine).split("|").map(x=>x.trim()),team=fpProbTeam(bits.shift()),people=[];while(bits.length){const name=bits.shift(),percentage=(bits.shift()||"").replace(/\s/g,"");if(name)people.push({name,percentage});}if(people.length<2){unmatched.push(String(rawLine));continue}const label=people.map(x=>x.name+(x.percentage?" "+x.percentage.replace(/%?$/,"%"):"")).join(" – ");for(const x of people){const p=fpProbMatch(x.name,team,roster);if(!p){unmatched.push(team+"|"+x.name);continue}const old=rows.get(String(p.id))||{id:String(p.id),name:p.name,team:p.team,owner:p.owner,role:p.role,status:"ballottaggio",ballot:""};old.status="ballottaggio";old.ballot=label;rows.set(String(p.id),old);}}
+  const out=[...rows.values()].sort((a,b)=>String(a.owner).localeCompare(String(b.owner))||"PDCA".indexOf(a.role)-"PDCA".indexOf(b.role)||a.name.localeCompare(b.name));return json({day:b.day,serieDay:b.day+11,rows:out,unmatched:[...new Set(unmatched)].slice(0,100),lineupCount:lineup.length,ballotCount:ballots.length});
+ }
+ if(b.action==="publish"){
+  if(!Array.isArray(b.rows)||b.rows.length<1||b.rows.length>250)return json({error:"Dati delle probabili non validi"},400);const byId=new Map(roster.map(p=>[String(p.id),p])),seen=new Set(),clean=[];
+  for(const x of b.rows){const p=byId.get(String(x.id));if(!p||seen.has(String(p.id))||!["titolare","panchina","ballottaggio"].includes(x.status)||typeof x.ballot!=="string"||x.ballot.length>300)return json({error:"Controlla i dati estratti"},400);seen.add(String(p.id));clean.push({id:String(p.id),name:p.name,team:p.team,owner:p.owner,role:p.role,status:x.status,ballot:x.status==="ballottaggio"?x.ballot.trim():""});}
+  const payload={day:b.day,serieDay:b.day+11,source:"La Gazzetta dello Sport",rows:clean};const now=Date.now();await db.prepare("INSERT INTO fp_gazzetta_probables VALUES (?,?,?,?) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload,updated=excluded.updated,actor=excluded.actor").bind(b.day,JSON.stringify(payload),now,u.username).run();await audit(db,u.username,"gazzetta_probables",JSON.stringify({day:b.day,rows:clean.length}));return json({ok:true,available:true,...payload,updated:now});
+ }
+ return json({error:"Operazione non valida"},400);
+}
 async function fpRoundCycle(req,env){
  const db=env.DB,u=await permissions(db,await session(req,db));if(!u||!u.views.includes("calendario"))return json({error:"Non autorizzato"},403);
  if(req.method!=="GET")return json({error:"Metodo non consentito"},405);
@@ -1596,6 +1640,7 @@ if(path==='/api/auth/formation-progress')return await formationProgressApi(req,d
 if(path.startsWith('/api/auth/formation'))return await formationApi(req,db,path);
 if(path==='/api/auth/gazzetta-source')return await fpGazzettaSourceApi(req,db);
 if(path==='/api/auth/gazzetta-availability')return await fpGazzettaApi(req,db);
+if(path==='/api/auth/gazzetta-probables')return await fpGazzettaProbablesApi(req,env);
 if(path==='/api/auth/player-availability')return await fpAvailabilityApi(req,db);
 if(path==='/api/auth/rosters'||path==='/api/auth/rosters/import'||path==='/api/auth/stats/import')return await rosterApi(req,db,path);
 if(['/api/auth/simple-permissions','/api/auth/permissions','/api/auth/visibility','/api/auth/individual-visibility','/api/auth/account','/api/auth/permission-mode','/api/auth/permission-reset','/api/auth/permission-group','/api/auth/collaborator','/api/auth/guest'].includes(path))return await manage(req,db,path);
