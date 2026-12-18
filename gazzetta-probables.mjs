@@ -46,7 +46,7 @@ export function parseProbables(text, teamAliases) {
      put(m[1],st,{detail});
     }
    }
-   teams.push({team:clubs[i],module:modules[i][1],updated:lines[0],starters,players:[...players.values()]});
+   teams.push({team:clubs[i],module:modules[i][1],updated:lines[0],kickoff:[lines.find(l=>/^(Lunedì|Martedì|Mercoledì|Giovedì|Venerdì|Sabato|Domenica)\s+\d/i.test(l)),lines.find(l=>/^Ore:/i.test(l))].filter(Boolean).join(" · "),starters,players:[...players.values()]});
   }
  }
  if(teams.length!==20||new Set(teams.map(t=>t.team)).size!==20)throw Error("Testo incompleto: servono tutte le 20 squadre di Serie A.");
