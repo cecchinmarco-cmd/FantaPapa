@@ -747,7 +747,7 @@ function fpSimulationAvailability(input,day,now=Date.now()){
  if(input.confirmed)return {enabled:false,reason:"Risultati convalidati"};
  if(!input.deadline||!Number.isFinite(input.deadline.kickoff))return {enabled:false,reason:"Orario di inizio non disponibile"};
  if(input.deadline.kickoff>now)return {enabled:false,reason:"Disponibile all’inizio della prima partita"};
- if(fpRealVotesComplete(input,day))return {enabled:false,reason:"Tutti i voti acquisiti"};
+ // File coverage never proves that the last Serie A fixture has ended.
  return {enabled:true,reason:""};
 }
 // Historical profile: only rounds preceding the forecast, never the current round.
@@ -911,9 +911,9 @@ async function fpRoundCycle(req,env){
  const input=await fpRoundInputs(db,day),kickoff=input.deadline?.kickoff,now=Date.now();
  if(!Number.isFinite(kickoff))return json({day,phase:"unknown"});
  if(now>=kickoff){
-  if(fpRealVotesComplete(input,day))return json({day,phase:"technical"});
+  // Only a verified fixture status (or subsequent explicit convalidation) closes live play.
   const {finished,source}=await fpRoundFinished(env,day,kickoff,now);
-  return json({day,phase:finished?"technical":"live",source});
+  return json({day,phase:finished?"technical":"live",source,votesComplete:finished&&fpRealVotesComplete(input,day)});
  }
  const detail=new URL(req.url).searchParams.get("detail");
  if(detail!=="1"&&detail!=="players")return json({day,phase:"forecast",kickoff});
@@ -964,7 +964,7 @@ async function fpSimApi(req,db,env){
  let availability=fpSimulationAvailability(input,day);
  const fixtureState=availability.enabled&&env?await fpRoundFinished(env,day,input.deadline.kickoff):{finished:false,finishedTeams:[]};
  const finishedTeams=new Set([...(fixtureState.finishedTeams||[]),...fpImportedFinishedTeams(day,input.daily,input.roster)]),closedStatuses=fpLiveClosedStatuses(day,input.daily,input.roster,finishedTeams);
- if(fixtureState.finished)availability={enabled:false,reason:"In attesa di convalida"};
+ if(fixtureState.finished)availability={enabled:false,reason:fpRealVotesComplete(input,day)?"In attesa di convalida":"In attesa dei voti definitivi"};
  if(req.method==="GET"&&new URL(req.url).searchParams.get("status")==="1")return json(availability);
  if(!availability.enabled)return json({error:availability.reason,simulationClosed:true},409);
  await fpVerifiedSchema(db);
