@@ -1238,6 +1238,8 @@ async function fpEditorialPlan(db){
  const civil=(offset,h)=>{const utc=Date.UTC(+parts.year,+parts.month-1,+parts.day+offset,h);let t=utc;const fmt=new Intl.DateTimeFormat("en-GB",{timeZone:"Europe/Rome",timeZoneName:"longOffset"});const z=fmt.formatToParts(new Date(t)).find(x=>x.type==="timeZoneName")?.value||"GMT";const m=z.match(/GMT([+-])(\d{2}):(\d{2})/);if(m)t-= (m[1]==="-"?-1:1)*(+m[2]*60+ +m[3])*60000;return t;};
  let closes=civil(delta,21),release=civil(delta+1,12);
  if(closes<=p|| (k&&release>=k)){release=k>p?Math.min(p+32*hour,k-30*60000):p+30*hour;closes=Math.max(p,Math.min(p+24*hour,release-hour));}
+ // One-off editorial exception for G5 (22 December 2026, Rome); both interviews share the deadline.
+ if(day===5){closes=Date.parse("2026-12-22T12:00:00+01:00");release=Date.parse("2026-12-22T18:00:00+01:00");}
  const opens=p;
  const weekly={previousDay:day,nextDay:k?day+1:null};
  (windows[day]??={}).post={opens,closes,prepare:closes,release,weekly};
