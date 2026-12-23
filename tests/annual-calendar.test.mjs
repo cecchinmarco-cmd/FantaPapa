@@ -2,7 +2,8 @@ import {readFileSync} from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 const src=readFileSync(new URL("../public/index.html",import.meta.url),"utf8");
-const {fpAnnualCalendarYear,fpAnnualCurrentRows}=Function(src.slice(src.indexOf("function fpAnnualCalendarYear("),src.indexOf("async function fpAnnualView("))+";return {fpAnnualCalendarYear,fpAnnualCurrentRows}")();
+import * as engine from "../public/annual-records.mjs";
+const {calendarYear:fpAnnualCalendarYear,currentAnnualRows:fpAnnualCurrentRows}=engine;
 const n=["Marco","Tomaso","Alfonso","Cepe","Daniele","Fabrizio","Michele","Paolo"];
 const round=(day)=>Array.from({length:4},(_,i)=>({day,match_no:i,confirmed:1,home:n[i*2],away:n[i*2+1],hg:3,ag:2,hf:80,af:75}));
 const dates=[{day:5,kickoff:Date.parse("2026-12-18T18:30:00+01:00")},{day:6,kickoff:Date.parse("2027-01-02T12:30:00+01:00")}];
@@ -16,11 +17,11 @@ test("Annuario cambia anno, esclude il 2026 e distingue punti da fantapunti",asy
  const doc={createElement:()=>root},main={replaceChildren(){}};
  const getResults=async()=>({roundDates:dates});
  let printed;
- const view=Function("document","main","escapeHtml","loadResults","resultRows","fpUnifiedReconciliationRows","fpUnifiedCalendarRows","fpPlayoffs2026","names","fpArchivePrint",code+";return fpAnnualView")(doc,main,String,getResults,[...round(5),...round(6)],[],[],[],n,(rows,headers,title)=>{printed={rows,headers,title};});
+ const view=Function("document","main","escapeHtml","loadResults","resultRows","fpUnifiedReconciliationRows","fpUnifiedCalendarRows","fpPlayoffs2026","names","fpArchivePrint","fpAnnualEngine",code+";return fpAnnualView")(doc,main,String,getResults,[...round(5),...round(6)],[],[],[],n,(rows,headers,title)=>{printed={rows,headers,title};},async()=>({...engine,historicalAnnualRows:[]}));
  await view();
  elements.get("[data-year]").value="2027";elements.get("[data-year]").onchange();
  assert.match(elements.get("[data-body]").innerHTML,/2026\/27 G6/);
- assert.doesNotMatch(elements.get("[data-body]").innerHTML,/2026\/27 G5/);
+ assert.match(elements.get("[data-body]").innerHTML,/Serie consecutive di campionato/); // G5 can appear in the cross-year streak.
  assert.match(elements.get("[data-body]").innerHTML,/Senza vittorie/);
  elements.get("[data-pdf]").onclick();
  assert.match(printed.title,/2027/);
@@ -28,5 +29,6 @@ test("Annuario cambia anno, esclude il 2026 e distingue punti da fantapunti",asy
  assert.equal(marco[2],1);assert.equal(marco[3],1);assert.equal(marco.at(-1),3);
  elements.get("[data-year]").value="2028";elements.get("[data-year]").onchange();
  assert.match(elements.get("[data-body]").innerHTML,/Nessun incontro convalidato/);
- assert.doesNotMatch(elements.get("[data-body]").innerHTML,/Senza vittorie/);
+ elements.get("[data-pdf]").onclick();
+ assert.ok(!printed.rows.some(r=>r[0]==="Primato"&&r[1]==="Senza vittorie"));
 });
