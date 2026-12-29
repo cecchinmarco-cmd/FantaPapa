@@ -1,0 +1,10 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {avgMode,quoteRows,importStatus} from '../public/gazzetta-import.mjs';
+const teams=Array.from({length:20},(_,i)=>'A'+String.fromCharCode(65+i));
+const rows=Array.from({length:200},(_,i)=>({id:i+1,name:'Player '+i,role:'C',team:teams[i%20],quote:i%45}));
+test('all 20 teams in progress are not final',()=>assert.deepEqual(avgMode({fullCoverage:true,allMatchesFinished:false}),{live:true,complete:false}));
+test('final requires both explicit finish and full coverage',()=>{assert.equal(avgMode({fullCoverage:false,allMatchesFinished:true}).live,true);assert.equal(avgMode({fullCoverage:true,allMatchesFinished:true}).complete,true)});
+test('quotes preserved independently of auction price and sorted',()=>{const r=quoteRows(rows.slice().reverse().map(x=>({...x,price:200})));assert.equal(r[0].quote,0);assert.equal(r[0].price,undefined);assert.equal(r.length,200)});
+test('reject missing teams, duplicate ids and invalid quotes',()=>{assert.throws(()=>quoteRows(rows.filter(x=>x.team!==teams[0])));assert.throws(()=>quoteRows([...rows,rows[0]]));assert.throws(()=>quoteRows([{...rows[0],quote:-2},...rows.slice(1)]))});
+test('timestamps are actual successful audit entries; TOT and AVG separate',()=>{const v=importStatus([{action:'excel_live_snapshot',detail:'{"day":17,"matched":190}',created:2},{action:'excel_tot_import',detail:'{"day":16,"count":616}',created:1},{action:'excel_votes_import',detail:'invalid',created:0}]);assert.deepEqual(v.map(x=>[x.kind,x.day,x.updated,x.complete]),[['AVG',17,2,false],['TOT',16,1,true]])});

@@ -1,3 +1,4 @@
+import {avgMode,quoteRows,importStatus} from "./public/gazzetta-import.mjs";
 import {currentAnnualRows,annualRecords,editorialSignals} from "./public/annual-records.mjs";
 import {historicalAnnualRows} from "./public/annual-history.mjs";
 import {parseProbables} from "./gazzetta-probables.mjs";
@@ -125,7 +126,8 @@ async function fpScoutApi(req,db){
   for(const day of d.results)for(const z of JSON.parse(day.payload)){let p=map.get(String(z.id));if(!p){p={id:String(z.id),history:{},firstSeen:day.day};map.set(p.id,p);}Object.assign(p,{name:z.name,role:z.role,team:z.team,lastSeen:day.day});p.history[day.day]=[z.p,z.v,z.fv,z.g,z.a];}
   for(const z of c.results){let p=map.get(z.id);if(!p){p={id:z.id,history:{},firstSeen:null,lastSeen:null};map.set(z.id,p);}if(z.status==="out"||!p.lastSeen||p.lastSeen<=z.base_day)Object.assign(p,{name:z.name,role:z.role,team:z.team});p.catalogStatus=z.status;p.catalogUpdated=z.updated;}
   for(const p of map.values()){const same=owners.filter(x=>x.role===p.role&&(norm(x.name)===norm(p.name)||norm(x.name)===norm(p.name.split(" ").slice(1).join(" "))));const exact=owners.find(x=>String(x.id)===p.id&&same.includes(x));p.owner=(exact||(same.length===1?same[0]:null))?.owner||null;p.uncertain=!p.owner&&same.length>1;p.catalogStatus=p.catalogStatus||"active";p.seenLatest=p.lastSeen===latestDay;}
-  return json({days:d.results.map(x=>x.day),players:[...map.values()],watch:w.results.map(x=>x.player)});
+  await fpQuoteSchema(db);const quote=await db.prepare("SELECT day,payload FROM fp_gazzetta_tot ORDER BY day DESC LIMIT 1").first();if(quote)for(const z of JSON.parse(quote.payload)){const p=map.get(String(z.id));if(p&&p.role===z.role){p.quote=z.quote;p.quoteDay=quote.day;}}
+  return json({days:d.results.map(x=>x.day),players:[...map.values()],watch:w.results.map(x=>x.player),quoteDay:quote?.day??null});
  }
  if(req.method!=="POST"||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Richiesta non consentita"},403);
  let b;try{b=await req.json()}catch{return json({error:"Dati non validi"},400)}
@@ -142,6 +144,28 @@ async function fpScoutApi(req,db){
  await db.prepare("INSERT INTO fp_scout_days VALUES (?,?,?) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload,updated=excluded.updated").bind(day,JSON.stringify(fpScoutRows(rows)),Date.now()).run();return json({ok:true,count:rows.length});
 }
 
+async function fpQuoteSchema(db){await db.prepare("CREATE TABLE IF NOT EXISTS fp_gazzetta_tot (day INTEGER PRIMARY KEY,payload TEXT NOT NULL,updated INTEGER NOT NULL)").run();}
+async function fpSourceStatusApi(req,db){
+ const u=await permissions(db,await session(req,db));if(!u||req.method!=="GET")return json({error:"Accesso riservato"},403);
+ const day=Number(new URL(req.url).searchParams.get("day"));if(!Number.isInteger(day)||day<12||day>32)return json({error:"Giornata non valida"},400);
+ const rows=await db.prepare("SELECT action,detail,created FROM fp_audit WHERE action IN ('excel_live_snapshot','excel_votes_import','excel_tot_import') AND json_valid(detail) AND CAST(json_extract(detail,'$.day') AS INTEGER)=? ORDER BY created DESC LIMIT 50").bind(day).all();
+ const history=importStatus(rows.results||[]),avg=history.find(x=>x.kind==="AVG")||null,tot=history.find(x=>x.kind==="TOT")||null;
+ return json({avg:avg&&{updated:avg.updated,complete:avg.complete},...(u.level===3?{tot,history}:{} )});
+}
+async function fpQuoteApi(req,db){
+ const u=await permissions(db,await session(req,db));if(!u||!(u.level===3||u.views.includes("rose")))return json({error:"Accesso riservato"},403);await fpQuoteSchema(db);
+ if(req.method==="GET"){
+  const days=(await db.prepare("SELECT day,updated FROM fp_gazzetta_tot ORDER BY day DESC").all()).results||[];const selected=Number(new URL(req.url).searchParams.get("day"))||days[0]?.day;const row=selected?await db.prepare("SELECT payload FROM fp_gazzetta_tot WHERE day=?").bind(selected).first():null;
+  return json({days,day:row?selected:null,players:row?JSON.parse(row.payload):[]});
+ }
+ if(u.level!==3||req.method!=="POST"||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Accesso riservato"},403);
+ let b,rows;try{const raw=await req.text();if(raw.length>350000)throw Error("File troppo grande");b=JSON.parse(raw);rows=quoteRows(b.rows)}catch(e){return json({error:e.message||"Dati non validi"},400)}
+ const day=b.day;if(!Number.isInteger(day)||day<12||day>32)return json({error:"Giornata non valida"},400);
+ const closed=await db.prepare("SELECT COUNT(*) AS n FROM fp_results WHERE day=? AND confirmed=1").bind(day-11).first();if(closed?.n!==4)return json({error:"Prima convalida i quattro risultati della giornata; poi importa il TOT definitivo."},409);
+ const existing=await db.prepare("SELECT payload,updated FROM fp_gazzetta_tot WHERE day=?").bind(day).first();const payload=JSON.stringify(rows),result={day,count:rows.length,quoted:rows.filter(x=>x.quote!==null).length,complete:true,filename:String(b.filename||"").slice(0,200),exists:!!existing};
+ if(b.preview!==false)return json({...result,preview:true});if(existing?.payload===payload)return json({...result,ok:true,unchanged:true,updated:existing.updated});if(existing&&!b.replace)return json({error:"TOT già archiviato. Conferma la sostituzione."},409);
+ const now=Date.now();await db.batch([db.prepare("INSERT INTO fp_gazzetta_tot VALUES (?,?,?) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload,updated=excluded.updated").bind(day,payload,now),db.prepare("INSERT INTO fp_audit(actor,action,detail,created) VALUES (?,?,?,?)").bind(u.username,"excel_tot_import",JSON.stringify(result),now)]);return json({...result,ok:true,updated:now});
+}
 async function voteExcelApi(req,db){
  const u=await permissions(db,await session(req,db));if(u?.level!==3||req.method!=="POST"||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Accesso riservato"},403);
  const raw=await req.text();if(raw.length>350000)return json({error:"File troppo grande"},413);let b;try{b=JSON.parse(raw)}catch{return json({error:"Dati non validi"},400)}
@@ -156,13 +180,13 @@ async function voteExcelApi(req,db){
  if(!matched.length)return json({error:"Nessun giocatore abbinato"},409);
  const missTeams=[...new Set(rows.filter(z=>z.events[5]>0).map(z=>z.team))];let fixtures=[];if(missTeams.length){const input=b.opponents||{};for(const t of missTeams){const expected=(fpSimSerieFixtures[day-12]||[]).find(pair=>pair.includes(t))?.find(x=>x!==t);const opp=String(input[t]||"").toUpperCase();if(!expected||!teams.includes(expected))return json({error:"Avversaria non identificabile dal calendario: "+t},409);if(opp!==expected)return json({needsOpponents:missTeams,teams,expectedOpponents:Object.fromEntries(missTeams.map(team=>[team,(fpSimSerieFixtures[day-12]||[]).find(pair=>pair.includes(team))?.find(x=>x!==team)])),error:"Confermare le avversarie dal calendario"},422);if(!fixtures.some(f=>f.includes(t)&&f.includes(opp)))fixtures.push([t,opp]);}if(new Set(fixtures.flat()).size!==fixtures.length*2)return json({error:"Abbinamenti partite incoerenti"},400);}
  const penalties=penaltyCredits(rows,fixtures,current.penaltyTimelines?.[day]||[]),unresolved=penalties.unresolved.map(x=>({...x,keepers:x.keepers.map(id=>mapped.get(Number(id))||String(id))}));if(!live&&unresolved.some(x=>x.keepers.length<2))return json({error:"Portiere del rigore non identificato: verificare la partita"},409);
- const automatic=b.auto===true;const expectedTeams=new Set((fpSimSerieFixtures[day-12]||[]).flat());const fullCoverage=expectedTeams.size===20&&teams.length===20&&teams.every(t=>expectedTeams.has(t))&&matched.length===base.players.length&&!unmatched.length&&!ambiguous.length&&!unresolved.length&&matched.every(({r,z})=>r.team===z.team);if(automatic){live=!fullCoverage;b.complete=fullCoverage;b.real=true;b.matchesFinished=true;}
+ const automatic=b.auto===true;const expectedTeams=new Set((fpSimSerieFixtures[day-12]||[]).flat());const fullCoverage=expectedTeams.size===20&&teams.length===20&&teams.every(t=>expectedTeams.has(t))&&matched.length===base.players.length&&!unmatched.length&&!ambiguous.length&&!unresolved.length&&matched.every(({r,z})=>r.team===z.team);if(automatic){const mode=avgMode({allMatchesFinished:b.matchesFinished,fullCoverage});live=mode.live;b.complete=mode.complete;b.real=true;}
  const key="g"+day+"ExcelDirect";if(!live&&Object.keys(current.penaltyReviews||{}).some(k=>k.startsWith(day+":")))return json({error:"Esiste una conferma manuale rigori: aggiornamento bloccato per non alterarla"},409);
  const eventMap={};for(const p of next.players){while(p.history.length<day)p.history.push(null);p.history[day-1]=null;eventMap[String(p.id)]=Object.fromEntries(pdfEventFields.map(k=>[k,0]));}for(const {p,r,z} of matched){while(p.history.length<day)p.history.push(null);const [g,a,y,red,og,miss,clean,against,saved]=z.events,extra=penalties.awards.get(String(z.id))||0,fv=z.v===null?null:z.v+3*g+a-.5*y-red-og-3*miss+(z.role==="P"?-against+3*(saved+extra):0);p.history[day-1]=[z.p,z.v,fv];eventMap[String(p.id)]={goals:g,assists:a,conceded:against,yellowCards:y,redCards:red,ownGoals:og,penaltiesMissed:miss,penaltiesSaved:saved,penaltiesNotConceded:saved+extra};}
  for(const p of next.players)while(p.history.length<day)p.history.push(null);
  // Live snapshots are deliberately separate from official history, events, verification and scouting.
  if(live){
-  const result={day,teams,matched:matched.length,unmatched,ambiguous,unresolved,complete:false,verifiedMatches:0,live:true};
+  const result={day,teams,matched:matched.length,unmatched,ambiguous,unresolved,complete:false,verifiedMatches:0,live:true,filename:String(b.filename||"").slice(0,200)};
   if(b.preview!==false)return json({...result,preview:true});
   const stamp=Date.now(),previous=current.liveVotes?.[day],latest={...(previous?.players||{})};const importedFinished=b.matchesFinished===true?teams:[];
   for(const {p,r,z} of matched)if(r.team===z.team&&["T","S","-"].includes(z.p))latest[String(p.id)]={presence:z.p,fv:p.history[day-1]?.[2]??null,events:eventMap[String(p.id)],updated:stamp};
@@ -174,7 +198,7 @@ async function voteExcelApi(req,db){
  next.through=Math.max(current.through,day);const complete=b.complete===true;if(complete&&(teams.length!==20||matched.length!==base.players.length||unresolved.length))return json({error:"Giornata non completabile: servono 20 squadre, tutti i giocatori abbinati e nessun rigore da verificare"},409);next.completedThrough=automatic?completedStatsThrough(current):complete?Math.max(day,completedStatsThrough(current)):completedStatsThrough(current);if(complete&&next.liveVotes)delete next.liveVotes[day];
  next.imports={...(next.imports||{})};for(const [k,v] of Object.entries(next.imports))if(Number(v.day||k.match(/^g(\d+)/i)?.[1])===day&&k!==key)next.imports[k]={...v,unresolvedPenalties:[]};next.imports[key]={day,source:"players_stats-Excel",matched:Object.entries(eventMap).map(([id,events])=>({id,events})),unmatched,ambiguous,unresolvedPenalties:unresolved,partial:!complete,real:b.real!==false||complete,teams};
  const verifiedMatches=[];if(b.real!==false||complete){const matchedIds=new Set(matched.filter(({r,z})=>r.team===z.team).map(({r})=>String(r.id)));for(const [i,pair] of (fpSimSerieFixtures[day-12]||[]).entries()){const list=base.players.filter(p=>pair.includes(p.team));if(pair.every(t=>teams.includes(t))&&list.length&&list.every(p=>matchedIds.has(String(p.id))))verifiedMatches.push(i);}}
- const result={day,teams,matched:matched.length,unmatched,ambiguous,unresolved,complete,verifiedMatches:verifiedMatches.length};if(b.preview!==false)return json({...result,preview:true});
+ const result={day,teams,matched:matched.length,unmatched,ambiguous,unresolved,complete,verifiedMatches:verifiedMatches.length,filename:String(b.filename||"").slice(0,200)};if(b.preview!==false)return json({...result,preview:true});
  await eventSchema(db);const events={};for(const [id,e] of Object.entries(eventMap))events[id]=pdfEventFields.map(k=>e[k]??null);
  const payload=JSON.stringify(next),now=Date.now();await fpVerifiedSchema(db);const nextHistory=new Map(next.players.map(p=>[String(p.id),p.history?.[day-1]]));const verifiedWrites=[db.prepare("DELETE FROM fp_verified_match_votes WHERE day=? AND EXISTS(SELECT 1 FROM fp_daily_stats WHERE id=1 AND payload=?)").bind(day-11,payload)];for(const i of verifiedMatches){const fingerprint=await fpMatchFingerprint(base.players,nextHistory,fpSimSerieFixtures[day-12][i]);if(fingerprint)verifiedWrites.push(db.prepare("INSERT INTO fp_verified_match_votes(day,match_no,fingerprint) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM fp_daily_stats WHERE id=1 AND payload=?) ON CONFLICT(day,match_no) DO UPDATE SET fingerprint=excluded.fingerprint").bind(day-11,i,fingerprint,payload));}const scoutWrites=[];if(complete&&b.real!==false){await fpScoutSchema(db);const all=fpScoutRows(rows);for(const z of all){const extra=penalties.awards.get(z.id)||0;if(z.role==="P"&&z.fv!==null)z.fv+=3*extra;}scoutWrites.push(db.prepare("INSERT INTO fp_scout_days(day,payload,updated) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM fp_daily_stats WHERE id=1 AND payload=?) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload,updated=excluded.updated").bind(day,JSON.stringify(all),now,payload));}const writes=await db.batch([db.prepare("UPDATE fp_daily_stats SET payload=?,updated=? WHERE id=1 AND payload=?").bind(payload,now,d.payload),db.prepare("INSERT INTO fp_daily_events(day,payload,updated) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM fp_daily_stats WHERE id=1 AND payload=?) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload,updated=excluded.updated").bind(day,JSON.stringify(events),now,payload),db.prepare("INSERT INTO fp_audit(actor,action,detail,created) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM fp_daily_stats WHERE id=1 AND payload=?)").bind(u.username,"excel_votes_import",JSON.stringify(result),now,payload),...verifiedWrites,...scoutWrites]);if(!writes[0].meta?.changes)return json({error:"Dati modificati nel frattempo: ripetere l’anteprima"},409);return json({...result,ok:true});
 }
@@ -1663,6 +1687,8 @@ if(path==="/api/auth/gazette-ai"){
 }
 if(path==='/api/auth/hall')return await hallApi(req,db);
 if(path==='/api/auth/scout')return await fpScoutApi(req,db);
+if(path==='/api/auth/stats/import-status')return await fpSourceStatusApi(req,db);
+if(path==='/api/auth/stats/tot')return await fpQuoteApi(req,db);
 if(path==='/api/auth/stats/excel')return await voteExcelApi(req,db);
 if(path==='/api/auth/statistics/export')return await statisticsExportApi(req,db);
 if(path==='/api/auth/statistics')return await statisticsApi(req,db);
