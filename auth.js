@@ -1,4 +1,4 @@
-import {marketRows,compareMarket,marketImpact,marketDate,marketTimeline,marketAccess} from "./public/market-tracker.mjs";
+import {marketRows,compareMarket,marketImpact,marketDate,marketTimeline,marketAccess,archivedCatalog,attachMarketOwners} from "./public/market-tracker.mjs";
 import {avgMode,quoteRows,importStatus} from "./public/gazzetta-import.mjs";
 import {currentAnnualRows,annualRecords,editorialSignals} from "./public/annual-records.mjs";
 import {historicalAnnualRows} from "./public/annual-history.mjs";
@@ -150,6 +150,14 @@ async function fpMarketSchema(db){
  await db.prepare("CREATE TABLE IF NOT EXISTS fp_market_tot(id INTEGER PRIMARY KEY AUTOINCREMENT,source_date TEXT NOT NULL,payload TEXT NOT NULL,events TEXT NOT NULL,updated INTEGER NOT NULL,filename TEXT NOT NULL,actor TEXT NOT NULL,baseline TEXT)").run();
 }
 async function fpMarketLatest(db){await fpMarketSchema(db);return db.prepare("SELECT id,source_date,payload,events,updated,filename,baseline FROM fp_market_tot ORDER BY id DESC LIMIT 1").first();}
+async function fpMarketArchivedCatalog(db){
+ await fpQuoteSchema(db);await fpScoutSchema(db);
+ const official=await db.prepare("SELECT day,payload,updated FROM fp_gazzetta_tot ORDER BY day DESC LIMIT 1").first();
+ const scout=await db.prepare("SELECT day,payload,updated FROM fp_scout_days ORDER BY day DESC LIMIT 1").first();
+ const candidates=[official&&{...official,kind:"quotazioni"},scout&&{...scout,kind:"scouting"}].filter(Boolean).sort((a,b)=>b.day-a.day||(a.kind==="quotazioni"?-1:1));
+ for(const candidate of candidates){const rows=archivedCatalog(JSON.parse(candidate.payload));if(rows)return {rows,day:candidate.day,updated:candidate.updated,kind:candidate.kind};}
+ return null;
+}
 async function fpMarketApi(req,db){
  const u=await permissions(db,await session(req,db));if(!marketAccess(u))return json({error:"Accesso riservato"},403);
  const latest=await fpMarketLatest(db);await fpQuoteSchema(db);
@@ -158,19 +166,19 @@ async function fpMarketApi(req,db){
   const list=(await db.prepare("SELECT id,source_date,updated,filename,baseline,events FROM fp_market_tot ORDER BY id DESC LIMIT 120").all()).results||[];
   const wanted=new URL(req.url).searchParams.get("id"),selected=wanted?await db.prepare("SELECT id,source_date,payload,events,updated,filename,baseline FROM fp_market_tot WHERE id=?").bind(Number(wanted)).first():latest;
   if(wanted&&!selected)return json({error:"Rilevazione non trovata"},404);
-  const rows=selected?JSON.parse(selected.payload):[];
+  const fallback=latest?null:await fpMarketArchivedCatalog(db),catalogRows=latest?JSON.parse(latest.payload):fallback?.rows||roster.map(p=>({id:p.id,name:p.name,role:p.role,team:p.team,quote:null})),rows=selected?JSON.parse(selected.payload):[];
   const impact=latest?marketImpact(roster,JSON.parse(latest.payload)):[],movements=marketTimeline(list.map(s=>({date:s.source_date,updated:s.updated,events:JSON.parse(s.events)})),roster,impact);
   const admin=u.level===3;
-  return json({admin,snapshots:list.map(s=>({id:s.id,source_date:s.source_date,updated:s.updated,...(admin?{filename:s.filename,baseline:s.baseline}:{})})),selected:selected?{id:selected.id,date:selected.source_date,updated:selected.updated,count:rows.length,hasComparison:!!selected.baseline,...(admin?{filename:selected.filename,baseline:selected.baseline}:{})}:null,events:selected?JSON.parse(selected.events):[],impact,movements});
+  return json({admin,catalog:attachMarketOwners(catalogRows,roster),catalogInfo:latest?{kind:"market",updated:latest.updated,date:latest.source_date}:fallback?{kind:fallback.kind,day:fallback.day,updated:fallback.updated}:roster.length?{kind:"league"}:null,snapshots:list.map(s=>({id:s.id,source_date:s.source_date,updated:s.updated,...(admin?{filename:s.filename,baseline:s.baseline}:{})})),selected:selected?{id:selected.id,date:selected.source_date,updated:selected.updated,count:rows.length,hasComparison:!!selected.baseline,...(admin?{filename:selected.filename,baseline:selected.baseline}:{})}:null,events:selected?JSON.parse(selected.events):[],impact,movements});
  }
  if(!marketAccess(u,true)||req.method!=="POST"||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Accesso riservato"},403);
  let b,rows;try{const raw=await req.text();if(raw.length>350000)throw Error("File troppo grande");b=JSON.parse(raw);rows=marketRows(b.rows)}catch(e){return json({error:e.message||"TOT non valido"},400);}
  const now=Date.now(),date=marketDate(now),filename=String(b.filename||"").slice(0,200);
- const official=latest?null:await db.prepare("SELECT day,payload,updated FROM fp_gazzetta_tot ORDER BY updated DESC LIMIT 1").first();
- const predecessor=latest||official,previous=predecessor?JSON.parse(predecessor.payload):null,baseline=latest?"TOT del "+latest.source_date:official?"TOT Serie A G"+official.day:null;
+ const archived=latest?null:await fpMarketArchivedCatalog(db);
+ const previous=latest?JSON.parse(latest.payload):archived?.rows||null,baseline=latest?"TOT del "+latest.source_date:archived?(archived.kind==="scouting"?"Elenco Scouting Serie A G":"TOT Serie A G")+archived.day:null;
  // Guard against accidental truncated/filtered exports.
  if(previous&&rows.length<previous.length*.8)return json({error:"Il file contiene oltre il 20% di calciatori in meno: verificare che sia il TOT integrale."},422);
- const payload=JSON.stringify(rows),events=compareMarket(previous,rows),impact=marketImpact(roster,rows),result={count:rows.length,date,baseline,events,impact,previousId:latest?.id??0};
+ const payload=JSON.stringify(rows),events=compareMarket(previous,rows).filter(e=>e.type!=="quote"||archived?.kind!=="scouting"),impact=marketImpact(roster,rows),result={count:rows.length,date,baseline,events,impact,previousId:latest?.id??0};
  if(b.preview!==false)return json({...result,preview:true});
  if(b.previousId!==result.previousId)return json({error:"Nel frattempo è arrivato un altro TOT: ripeti il controllo."},409);
  if(latest?.source_date===date&&latest.payload===payload)return json({...result,ok:true,unchanged:true,updated:latest.updated});

@@ -57,3 +57,21 @@ export function marketTimeline(snapshots,roster,impact=[]) {
  }
  return events.sort((a,b)=>b.updated-a.updated||String((a.after||a.before).name).localeCompare(String((b.after||b.before).name),'it'));
 }
+
+// A complete archived Serie A list can initialize the catalog before the first
+// market TOT. Its round is kept separate from market acquisition dates.
+export function archivedCatalog(input) {
+ if(!Array.isArray(input)||input.length<100||input.length>1000)return null;
+ const ids=new Set(),teams=new Set(),rows=[];
+ for(const raw of input){
+  const id=Number(raw.id),name=String(raw.name||"").trim(),role=raw.role,team=raw.team;
+  if(!Number.isSafeInteger(id)||id<=0||ids.has(id)||!name||!['P','D','C','A'].includes(role)||!clubCodes.includes(team))return null;
+  ids.add(id);teams.add(team);rows.push({id,name,role,team,quote:Number.isFinite(raw.quote)?raw.quote:null});
+ }
+ if(teams.size!==20)return null;
+ return rows.sort((a,b)=>a.id-b.id);
+}
+export function attachMarketOwners(rows,roster) {
+ const owners=new Map(roster.map(p=>[String(p.id),p.owner]));
+ return rows.map(p=>({...p,owner:owners.get(String(p.id))||null}));
+}

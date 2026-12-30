@@ -11,3 +11,8 @@
 - Consultazione: una tabella con ruolo, provenienza, destinazione, fantallenatore attuale e data rilevata; filtri combinabili per tipo, ruolo, proprietario (anche solo i miei o tutti quelli in rosa), data, nome. Le quotazioni rimangono in Scouting. L'asta ha una sezione separata.
 - La consultazione segue il permesso Rose e Mercato; anche il collaboratore consulta con questo permesso, ma importazione/pubblicazione soltanto per amministratore. Il server applica lo stesso controllo. La FAQ spiega la distinzione tra movimento rilevato e da verificare.
 - Ogni futura modifica deve includere verifica di FAQ, navigazione/visibilità e autorizzazioni server per admin, collaboratori, fantallenatori e ospiti.
+
+## 247.96
+- La vista iniziale mostra tutti i calciatori dell'ultimo elenco completo disponibile, con squadra e fantallenatore. Senza TOT mercato usa l'ultimo TOT ufficiale oppure l'ultimo elenco completo dello Scouting (indica la giornata); se non esistono, mostra esplicitamente le sole rose FantaPapa come elenco parziale.
+- Il filtro per data è limitato ai movimenti rilevati; non indica la data ufficiale di trasferimento. Il primo TOT mercato può confrontarsi con l'elenco completo già archiviato. Un elenco mancante non è un'uscita confermata.
+- Aggiornata FAQ; permessi invariati, senza modifiche alle rose storiche o ai risultati.

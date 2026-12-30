@@ -45,3 +45,17 @@ test('guest, coach and collaborator visibility follows rose permission; admin al
  }
  assert.equal(marketAccess(null),false);assert.equal(marketAccess({level:3,views:[]},true),true);
 });
+
+import {archivedCatalog,attachMarketOwners} from '../public/market-tracker.mjs';
+test('valid archived scouting list can be baseline without quotations or fabricated transfers',()=>{
+ const raw=Array.from({length:200},(_,i)=>({id:String(i+1),name:'Player '+i,role:'C',team:clubCodes[i%20]}));
+ const catalog=archivedCatalog(raw);assert.equal(catalog.length,200);assert.equal(catalog[0].quote,null);
+ assert.equal(archivedCatalog(raw.filter(p=>p.team!=='MON')),null);
+ const result=attachMarketOwners(catalog,[{id:1,owner:'marco'}]);assert.equal(result[0].owner,'marco');assert.equal(result[1].owner,null);
+ assert.deepEqual(compareMarket(null,catalog),[]);
+});
+test('compare identical count still detects additions, removals and transfers',()=>{
+ const before=[a,b,{id:5,name:'Third',role:'A',team:'JUV',quote:2}];
+ const after=[{...a,team:'MON'},b,{id:6,name:'New',role:'A',team:'VEN',quote:4}];
+ assert.deepEqual(compareMarket(before,after).map(v=>v.type),['transfer','new','missing']);
+});
