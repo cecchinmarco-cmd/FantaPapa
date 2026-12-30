@@ -1,4 +1,4 @@
-import {marketRows,compareMarket,marketImpact,marketDate} from "./public/market-tracker.mjs";
+import {marketRows,compareMarket,marketImpact,marketDate,marketTimeline,marketAccess} from "./public/market-tracker.mjs";
 import {avgMode,quoteRows,importStatus} from "./public/gazzetta-import.mjs";
 import {currentAnnualRows,annualRecords,editorialSignals} from "./public/annual-records.mjs";
 import {historicalAnnualRows} from "./public/annual-history.mjs";
@@ -151,17 +151,19 @@ async function fpMarketSchema(db){
 }
 async function fpMarketLatest(db){await fpMarketSchema(db);return db.prepare("SELECT id,source_date,payload,events,updated,filename,baseline FROM fp_market_tot ORDER BY id DESC LIMIT 1").first();}
 async function fpMarketApi(req,db){
- const u=await permissions(db,await session(req,db));if(!u||!(u.level===3||u.views.includes("rose")))return json({error:"Accesso riservato"},403);
+ const u=await permissions(db,await session(req,db));if(!marketAccess(u))return json({error:"Accesso riservato"},403);
  const latest=await fpMarketLatest(db);await fpQuoteSchema(db);
  const r=await db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first(),roster=JSON.parse(r?.payload||'{"players":[]}').players;
  if(req.method==="GET"){
-  const list=(await db.prepare("SELECT id,source_date,updated,filename,baseline FROM fp_market_tot ORDER BY id DESC LIMIT 120").all()).results||[];
+  const list=(await db.prepare("SELECT id,source_date,updated,filename,baseline,events FROM fp_market_tot ORDER BY id DESC LIMIT 120").all()).results||[];
   const wanted=new URL(req.url).searchParams.get("id"),selected=wanted?await db.prepare("SELECT id,source_date,payload,events,updated,filename,baseline FROM fp_market_tot WHERE id=?").bind(Number(wanted)).first():latest;
   if(wanted&&!selected)return json({error:"Rilevazione non trovata"},404);
   const rows=selected?JSON.parse(selected.payload):[];
-  return json({admin:u.level===3,snapshots:list,selected:selected?{id:selected.id,date:selected.source_date,updated:selected.updated,filename:selected.filename,baseline:selected.baseline,count:rows.length}:null,events:selected?JSON.parse(selected.events):[],impact:latest?marketImpact(roster,JSON.parse(latest.payload)):[]});
+  const impact=latest?marketImpact(roster,JSON.parse(latest.payload)):[],movements=marketTimeline(list.map(s=>({date:s.source_date,updated:s.updated,events:JSON.parse(s.events)})),roster,impact);
+  const admin=u.level===3;
+  return json({admin,snapshots:list.map(s=>({id:s.id,source_date:s.source_date,updated:s.updated,...(admin?{filename:s.filename,baseline:s.baseline}:{})})),selected:selected?{id:selected.id,date:selected.source_date,updated:selected.updated,count:rows.length,hasComparison:!!selected.baseline,...(admin?{filename:selected.filename,baseline:selected.baseline}:{})}:null,events:selected?JSON.parse(selected.events):[],impact,movements});
  }
- if(u.level!==3||req.method!=="POST"||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Accesso riservato"},403);
+ if(!marketAccess(u,true)||req.method!=="POST"||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Accesso riservato"},403);
  let b,rows;try{const raw=await req.text();if(raw.length>350000)throw Error("File troppo grande");b=JSON.parse(raw);rows=marketRows(b.rows)}catch(e){return json({error:e.message||"TOT non valido"},400);}
  const now=Date.now(),date=marketDate(now),filename=String(b.filename||"").slice(0,200);
  const official=latest?null:await db.prepare("SELECT day,payload,updated FROM fp_gazzetta_tot ORDER BY updated DESC LIMIT 1").first();

@@ -6,3 +6,8 @@
 - Scouting usa l'ultima acquisizione mercato per club e quotazione; conserva lo storico delle prestazioni. Gli assenti dal file non appaiono tra i liberi disponibili.
 - L'importazione non modifica le rose ufficiali, gli ordini formazione, il motore voti/risultati o lo storico. Il passaggio successivo deve introdurre variazioni effettive per giornata e gestire le uscite confermate con presenze nulle senza rimuovere i posti nelle rose, verificando simulazioni, voti e convalida. Asta non abilitata.
 - Nessun processo di accesso esterno ricorrente attivo.
+
+## 247.95
+- Consultazione: una tabella con ruolo, provenienza, destinazione, fantallenatore attuale e data rilevata; filtri combinabili per tipo, ruolo, proprietario (anche solo i miei o tutti quelli in rosa), data, nome. Le quotazioni rimangono in Scouting. L'asta ha una sezione separata.
+- La consultazione segue il permesso Rose e Mercato; anche il collaboratore consulta con questo permesso, ma importazione/pubblicazione soltanto per amministratore. Il server applica lo stesso controllo. La FAQ spiega la distinzione tra movimento rilevato e da verificare.
+- Ogni futura modifica deve includere verifica di FAQ, navigazione/visibilità e autorizzazioni server per admin, collaboratori, fantallenatori e ospiti.

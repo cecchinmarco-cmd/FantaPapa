@@ -21,3 +21,27 @@ test('reject incomplete/wrong clubs; verify Italian calendar date',()=>{
  assert.equal(marketRows(rows).length,200);assert.throws(()=>marketRows(rows.filter(x=>x.team!=='MON')));
  assert.equal(marketDate(Date.parse('2026-12-30T23:30:00Z')),'2026-12-31');
 });
+
+import {marketTimeline,marketAccess} from '../public/market-tracker.mjs';
+test('market joins movements to fantasy coach by stable ID, excludes quotes and avoids duplicate roster discrepancy',()=>{
+ const owned={...a,owner:'marco',price:2};
+ const moved={...a,team:'MON',quote:8};
+ const changes=compareMarket([a,b],[moved,{id:3,name:'New',role:'A',team:'INT',quote:10}]);
+ const dates=[{date:'2026-12-30',updated:2,events:changes}];
+ const result=marketTimeline(dates,[owned],marketImpact([owned],[moved]));
+ assert.equal(result.length,3);assert.equal(result.find(e=>e.id==='1').owner,'marco');assert.equal(result.find(e=>e.id==='3').owner,null);
+ assert(!result.some(e=>e.type==='quote'));assert(!result.some(e=>e.rosterOnly));
+});
+test('first file mismatch is labelled a roster comparison, only once, not a confirmed transfer',()=>{
+ const owned={...a,owner:'marco',price:2},moved={...a,team:'MON'};
+ const result=marketTimeline([{date:'2026-12-30',updated:2,events:[]}],[owned],marketImpact([owned],[moved]));
+ assert.equal(result.length,1);assert.equal(result[0].rosterOnly,true);
+});
+test('guest, coach and collaborator visibility follows rose permission; admin alone writes',()=>{
+ for(const level of [0,1,2])for(const collaborator of [false,true]){
+  assert.equal(marketAccess({level,collaborator,views:[]}),false);
+  assert.equal(marketAccess({level,collaborator,views:['rose']}),true);
+  assert.equal(marketAccess({level,collaborator,views:['rose']},true),false);
+ }
+ assert.equal(marketAccess(null),false);assert.equal(marketAccess({level:3,views:[]},true),true);
+});

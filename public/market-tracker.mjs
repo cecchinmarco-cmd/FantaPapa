@@ -34,3 +34,26 @@ export function marketImpact(roster,current) {
 export function marketDate(ms) {
  return new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Rome',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(ms));
 }
+
+// Market access follows the existing visibility of the league rosters.
+// Collaborators have their existing rights, not administrator upload rights.
+export function marketAccess(user,write=false) {
+ return !!user&&(user.level===3||(!write&&Array.isArray(user.views)&&user.views.includes('rose')));
+}
+export function marketTimeline(snapshots,roster,impact=[]) {
+ const ownerById=new Map(roster.map(p=>[String(p.id),p.owner]));
+ const events=snapshots.flatMap(s=>(s.events||[]).filter(e=>e.type!=='quote').map(e=>({
+  ...e,id:String(e.id),owner:ownerById.get(String(e.id))||null,
+  date:s.date,updated:s.updated
+ })));
+ const latest=snapshots[0];
+ // A first/current list can disagree with an official fantasy roster even without
+ // a previous export. Show these discrepancies once, not as confirmed movements.
+ if(latest)for(const p of impact){
+  const id=String(p.id);
+  if(events.some(e=>e.id===id&&e.type===p.type&&e.before?.team===p.team&&(e.after?.team??null)===(p.current?.team??null)&&(p.type!=='role'||e.after?.role===p.current?.role)))continue;
+  events.push({id,type:p.type,owner:p.owner||null,date:latest.date,updated:latest.updated,rosterOnly:true,
+   before:{id,name:p.name,role:p.role,team:p.team},after:p.current||null});
+ }
+ return events.sort((a,b)=>b.updated-a.updated||String((a.after||a.before).name).localeCompare(String((b.after||b.before).name),'it'));
+}
