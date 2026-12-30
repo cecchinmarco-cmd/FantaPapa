@@ -1,3 +1,4 @@
+import {marketRows,compareMarket,marketImpact,marketDate} from "./public/market-tracker.mjs";
 import {avgMode,quoteRows,importStatus} from "./public/gazzetta-import.mjs";
 import {currentAnnualRows,annualRecords,editorialSignals} from "./public/annual-records.mjs";
 import {historicalAnnualRows} from "./public/annual-history.mjs";
@@ -127,7 +128,8 @@ async function fpScoutApi(req,db){
   for(const z of c.results){let p=map.get(z.id);if(!p){p={id:z.id,history:{},firstSeen:null,lastSeen:null};map.set(z.id,p);}if(z.status==="out"||!p.lastSeen||p.lastSeen<=z.base_day)Object.assign(p,{name:z.name,role:z.role,team:z.team});p.catalogStatus=z.status;p.catalogUpdated=z.updated;}
   for(const p of map.values()){const same=owners.filter(x=>x.role===p.role&&(norm(x.name)===norm(p.name)||norm(x.name)===norm(p.name.split(" ").slice(1).join(" "))));const exact=owners.find(x=>String(x.id)===p.id&&same.includes(x));p.owner=(exact||(same.length===1?same[0]:null))?.owner||null;p.uncertain=!p.owner&&same.length>1;p.catalogStatus=p.catalogStatus||"active";p.seenLatest=p.lastSeen===latestDay;}
   await fpQuoteSchema(db);const quote=await db.prepare("SELECT day,payload FROM fp_gazzetta_tot ORDER BY day DESC LIMIT 1").first();if(quote)for(const z of JSON.parse(quote.payload)){const p=map.get(String(z.id));if(p&&p.role===z.role){p.quote=z.quote;p.quoteDay=quote.day;}}
-  return json({days:d.results.map(x=>x.day),players:[...map.values()],watch:w.results.map(x=>x.player),quoteDay:quote?.day??null});
+  const market=await fpMarketLatest(db);if(market){const live=JSON.parse(market.payload),current=new Set(live.map(z=>String(z.id)));for(const p of map.values())if(!current.has(p.id)&&p.catalogStatus!=="out")p.catalogStatus="missing";for(const z of live){const id=String(z.id);let p=map.get(id);if(!p){p={id,history:{},firstSeen:null,lastSeen:null};map.set(id,p);}const own=owners.find(x=>String(x.id)===id);Object.assign(p,{name:z.name,role:z.role,team:z.team,quote:z.quote,quoteDate:market.source_date,catalogStatus:"active",owner:own?.owner||p.owner||null});}}
+  return json({days:d.results.map(x=>x.day),players:[...map.values()],watch:w.results.map(x=>x.player),quoteDay:quote?.day??null,marketDate:market?.source_date??null});
  }
  if(req.method!=="POST"||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Richiesta non consentita"},403);
  let b;try{b=await req.json()}catch{return json({error:"Dati non validi"},400)}
@@ -144,6 +146,37 @@ async function fpScoutApi(req,db){
  await db.prepare("INSERT INTO fp_scout_days VALUES (?,?,?) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload,updated=excluded.updated").bind(day,JSON.stringify(fpScoutRows(rows)),Date.now()).run();return json({ok:true,count:rows.length});
 }
 
+async function fpMarketSchema(db){
+ await db.prepare("CREATE TABLE IF NOT EXISTS fp_market_tot(id INTEGER PRIMARY KEY AUTOINCREMENT,source_date TEXT NOT NULL,payload TEXT NOT NULL,events TEXT NOT NULL,updated INTEGER NOT NULL,filename TEXT NOT NULL,actor TEXT NOT NULL,baseline TEXT)").run();
+}
+async function fpMarketLatest(db){await fpMarketSchema(db);return db.prepare("SELECT id,source_date,payload,events,updated,filename,baseline FROM fp_market_tot ORDER BY id DESC LIMIT 1").first();}
+async function fpMarketApi(req,db){
+ const u=await permissions(db,await session(req,db));if(!u||!(u.level===3||u.views.includes("rose")))return json({error:"Accesso riservato"},403);
+ const latest=await fpMarketLatest(db);await fpQuoteSchema(db);
+ const r=await db.prepare("SELECT payload FROM fp_roster_snapshot WHERE id=1").first(),roster=JSON.parse(r?.payload||'{"players":[]}').players;
+ if(req.method==="GET"){
+  const list=(await db.prepare("SELECT id,source_date,updated,filename,baseline FROM fp_market_tot ORDER BY id DESC LIMIT 120").all()).results||[];
+  const wanted=new URL(req.url).searchParams.get("id"),selected=wanted?await db.prepare("SELECT id,source_date,payload,events,updated,filename,baseline FROM fp_market_tot WHERE id=?").bind(Number(wanted)).first():latest;
+  if(wanted&&!selected)return json({error:"Rilevazione non trovata"},404);
+  const rows=selected?JSON.parse(selected.payload):[];
+  return json({admin:u.level===3,snapshots:list,selected:selected?{id:selected.id,date:selected.source_date,updated:selected.updated,filename:selected.filename,baseline:selected.baseline,count:rows.length}:null,events:selected?JSON.parse(selected.events):[],impact:latest?marketImpact(roster,JSON.parse(latest.payload)):[]});
+ }
+ if(u.level!==3||req.method!=="POST"||req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Accesso riservato"},403);
+ let b,rows;try{const raw=await req.text();if(raw.length>350000)throw Error("File troppo grande");b=JSON.parse(raw);rows=marketRows(b.rows)}catch(e){return json({error:e.message||"TOT non valido"},400);}
+ const now=Date.now(),date=marketDate(now),filename=String(b.filename||"").slice(0,200);
+ const official=latest?null:await db.prepare("SELECT day,payload,updated FROM fp_gazzetta_tot ORDER BY updated DESC LIMIT 1").first();
+ const predecessor=latest||official,previous=predecessor?JSON.parse(predecessor.payload):null,baseline=latest?"TOT del "+latest.source_date:official?"TOT Serie A G"+official.day:null;
+ // Guard against accidental truncated/filtered exports.
+ if(previous&&rows.length<previous.length*.8)return json({error:"Il file contiene oltre il 20% di calciatori in meno: verificare che sia il TOT integrale."},422);
+ const payload=JSON.stringify(rows),events=compareMarket(previous,rows),impact=marketImpact(roster,rows),result={count:rows.length,date,baseline,events,impact,previousId:latest?.id??0};
+ if(b.preview!==false)return json({...result,preview:true});
+ if(b.previousId!==result.previousId)return json({error:"Nel frattempo è arrivato un altro TOT: ripeti il controllo."},409);
+ if(latest?.source_date===date&&latest.payload===payload)return json({...result,ok:true,unchanged:true,updated:latest.updated});
+ // Atomic insert guarded by the predecessor, with the original roster and all results left untouched.
+ const writes=await db.batch([db.prepare("INSERT INTO fp_market_tot(source_date,payload,events,updated,filename,actor,baseline) SELECT ?,?,?,?,?,?,? WHERE COALESCE((SELECT MAX(id) FROM fp_market_tot),0)=?").bind(date,payload,JSON.stringify(events),now,filename,u.username,baseline,result.previousId),db.prepare("INSERT INTO fp_audit(actor,action,detail,created) SELECT ?,?,?,? WHERE changes()=1").bind(u.username,"market_tot_import",JSON.stringify({date,count:rows.length,filename,changes:events.length}),now)]);
+ if(!writes[0].meta?.changes)return json({error:"Aggiornamento concorrente: ripeti il controllo."},409);
+ return json({...result,ok:true,updated:now});
+}
 async function fpQuoteSchema(db){await db.prepare("CREATE TABLE IF NOT EXISTS fp_gazzetta_tot (day INTEGER PRIMARY KEY,payload TEXT NOT NULL,updated INTEGER NOT NULL)").run();}
 async function fpSourceStatusApi(req,db){
  const u=await permissions(db,await session(req,db));if(!u||req.method!=="GET")return json({error:"Accesso riservato"},403);
@@ -1686,6 +1719,7 @@ if(path==="/api/auth/gazette-ai"){
  await db.prepare("INSERT INTO fp_gazette_drafts VALUES (?,?,?) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload,updated=excluded.updated").bind(input.day,draft,Date.now()).run();return json({draft:edition,cached:false});
 }
 if(path==='/api/auth/hall')return await hallApi(req,db);
+if(path==='/api/auth/market')return await fpMarketApi(req,db);
 if(path==='/api/auth/scout')return await fpScoutApi(req,db);
 if(path==='/api/auth/stats/import-status')return await fpSourceStatusApi(req,db);
 if(path==='/api/auth/stats/tot')return await fpQuoteApi(req,db);
