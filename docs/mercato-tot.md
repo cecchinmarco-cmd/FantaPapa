@@ -16,3 +16,8 @@
 - La vista iniziale mostra tutti i calciatori dell'ultimo elenco completo disponibile, con squadra e fantallenatore. Senza TOT mercato usa l'ultimo TOT ufficiale oppure l'ultimo elenco completo dello Scouting (indica la giornata); se non esistono, mostra esplicitamente le sole rose FantaPapa come elenco parziale.
 - Il filtro per data è limitato ai movimenti rilevati; non indica la data ufficiale di trasferimento. Il primo TOT mercato può confrontarsi con l'elenco completo già archiviato. Un elenco mancante non è un'uscita confermata.
 - Aggiornata FAQ; permessi invariati, senza modifiche alle rose storiche o ai risultati.
+
+## 247.97
+- Corretto il rendering dell'elenco (mappa squadre locale) e l'abbinamento fra ID interni e ID Gazzetta per nome univoco, ruolo e squadra. Un ID numerico coincidente da solo non identifica un calciatore; un nome non abbinato non prova una cessione. In Admin si mostra il conteggio degli abbinamenti.
+- Le date e gli orari delle future basi di confronto sono registrati nel riepilogo. La data di acquisizione non è la data ufficiale del trasferimento.
+- FAQ aggiornata; medesimi permessi. Nessun aggiornamento distruttivo delle rose o dei dati storici.

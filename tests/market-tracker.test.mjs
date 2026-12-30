@@ -14,7 +14,7 @@ test('owned player keeps ID, owner, role and original price; input unchanged',()
  const result=marketImpact([owned],[{...a,team:'MON',role:'D'}]);
  assert.deepEqual(result.map(x=>x.type),['transfer','role']);
  assert.equal(result[0].price,2);assert.equal(result[0].owner,'marco');assert.equal(owned.team,'FRO');
- assert.equal(marketImpact([owned],[])[0].type,'missing');
+ assert.equal(marketImpact([owned],[],[a])[0].type,'missing');
 });
 test('reject incomplete/wrong clubs; verify Italian calendar date',()=>{
  const rows=Array.from({length:200},(_,i)=>({...a,id:i+1,team:clubCodes[i%20]}));
@@ -51,11 +51,20 @@ test('valid archived scouting list can be baseline without quotations or fabrica
  const raw=Array.from({length:200},(_,i)=>({id:String(i+1),name:'Player '+i,role:'C',team:clubCodes[i%20]}));
  const catalog=archivedCatalog(raw);assert.equal(catalog.length,200);assert.equal(catalog[0].quote,null);
  assert.equal(archivedCatalog(raw.filter(p=>p.team!=='MON')),null);
- const result=attachMarketOwners(catalog,[{id:1,owner:'marco'}]);assert.equal(result[0].owner,'marco');assert.equal(result[1].owner,null);
+ const result=attachMarketOwners(catalog,[{id:1,name:'Player 0',role:'C',team:clubCodes[0],owner:'marco'}]);assert.equal(result[0].owner,'marco');assert.equal(result[1].owner,null);
  assert.deepEqual(compareMarket(null,catalog),[]);
 });
 test('compare identical count still detects additions, removals and transfers',()=>{
  const before=[a,b,{id:5,name:'Third',role:'A',team:'JUV',quote:2}];
  const after=[{...a,team:'MON'},b,{id:6,name:'New',role:'A',team:'VEN',quote:4}];
  assert.deepEqual(compareMarket(before,after).map(v=>v.type),['transfer','new','missing']);
+});
+
+test('different IDs must use names, not assign all 200 owners as missing',()=>{
+ const roster=[{id:100000,name:'Marco Palmisani',team:'FRO',role:'P',owner:'marco'},{id:2,name:'Lautaro Martinez',team:'INT',role:'A',owner:'daniele'}];
+ const current=[{id:11,name:'Marco Palmisani',team:'MON',role:'P',quote:5},{id:2,name:'Josep Martinez',team:'INT',role:'P',quote:3},{id:43,name:'Lautaro Martinez',team:'INT',role:'A',quote:50}];
+ assert.deepEqual(attachMarketOwners(current,roster).map(p=>p.owner),['marco',null,'daniele']);
+ assert.deepEqual(marketImpact(roster,current).map(p=>[p.id,p.type]),[['11','transfer']]);
+ assert.equal(marketImpact(roster,[],current).length,2);
+ assert.equal(marketImpact(roster,[]).length,0);
 });
