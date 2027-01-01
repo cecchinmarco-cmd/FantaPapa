@@ -1426,6 +1426,17 @@ const db=env.DB;try{await fpEnsureAuthSchema(db);
 if(req.method==="GET"&&["/api/auth/formation-progress","/api/auth/xi-progress","/api/auth/rosters","/api/auth/statistics"].includes(path)){
  const u=await session(req,db);if(u){await db.batch([db.prepare("CREATE TABLE IF NOT EXISTS fp_roster_snapshot (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, updated INTEGER NOT NULL)"),db.prepare("CREATE TABLE IF NOT EXISTS fp_daily_stats (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, updated INTEGER NOT NULL)")]);await applyG13BolognaVenezia(db);}
 }
+if(path==="/api/auth/new-year-greeting"){
+ const u=await permissions(db,await session(req,db));if(!u)return json({error:"Accesso richiesto"},401);
+ if(req.method!=="GET"&&req.method!=="POST")return json({error:"Metodo non consentito"},405);
+ if(req.method==="POST"&&req.headers.get("Origin")!==new URL(req.url).origin)return json({error:"Richiesta non valida"},403);
+ if(!u.team||Date.now()<Date.UTC(2026,11,31,23))return json({pending:false});
+ const greeting="fanta-2027";
+ await db.prepare("CREATE TABLE IF NOT EXISTS fp_greeting_seen (greeting TEXT NOT NULL,username TEXT NOT NULL,seen INTEGER NOT NULL,PRIMARY KEY(greeting,username))").run();
+ if(req.method==="POST"){await db.prepare("INSERT OR IGNORE INTO fp_greeting_seen (greeting,username,seen) VALUES (?,?,?)").bind(greeting,u.username,Date.now()).run();return json({ok:true,pending:false});}
+ const seen=await db.prepare("SELECT seen FROM fp_greeting_seen WHERE greeting=? AND username=?").bind(greeting,u.username).first();
+ return json({pending:!seen});
+}
 if(path==="/api/auth/birthdays"){
  const u=await permissions(db,await session(req,db));if(!u)return json({error:"Accesso richiesto"},401);
  const defaults={daniele:"11/12",marco:"05/02",alfonso:"16/02",tomaso:"25/02",fabrizio:"28/05",paolo:"24/12",cepe:"29/11",michele:"14/03"};
