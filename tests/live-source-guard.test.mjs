@@ -1,0 +1,12 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const s=readFileSync(new URL('../auth.js',import.meta.url),'utf8');
+const extract=(a,b)=>s.slice(s.indexOf(a),s.indexOf(b,s.indexOf(a)+1));
+const {guard,reconcile}=Function(extract('function completedStatsThrough','/* Automatic partial import')+extract('function fpFilterRoundVotes','async function fpRoundVoteView')+extract('function fpProbableSourceDate','async function rosterApi')+';return {guard:fpFilterRoundVotes,reconcile:fpReconcileAvailability}')();
+const D={through:17,completedThrough:17,imports:{g17ExcelDirect:{real:true,teams:['TOR','VEN']}},players:[{id:1,history:Array.from({length:17},()=>['T',6,9])}],liveVotes:{17:{players:{1:{presence:'T',fv:8}}}}};
+test('old import is excluded, history and previous rounds intact',()=>{const v=guard(D,6,100,50,50);assert.equal(v.daily.players[0].history[16],null);assert.equal(v.daily.players[0].history[15][2],9);assert.equal(v.daily.completedThrough,16);assert.equal(v.daily.imports.g17ExcelDirect,undefined);assert.equal(v.daily.liveVotes[17],undefined);assert.equal(D.players[0].history[16][2],9)});
+test('fresh live source does not resurrect old official rows',()=>{const v=guard(D,6,100,50,101);assert.equal(v.daily.players[0].history[16],null);assert.equal(v.daily.liveVotes[17].players[1].fv,8)});
+test('verified actual import and confirmed archives retained',()=>{assert.equal(guard(D,6,100,101,102).daily,D);assert.equal(guard(D,6,100,50,50,true).daily,D)});
+test('latest probables correct Comuzzo without removing unrecognized reports',()=>{const map=new Map([['1',{status:'suspended'}],['2',{status:'injured'}]]);reconcile(map,{source_date:'2027-01-01',source_time:'10:31'},{sourceUpdated:'2 gennaio 2027, ore 10:54',rows:[{id:'1',status:'titolare'},{id:'3',status:'squalificato',detail:'Rientro alla 18'}]});assert.equal(map.has('1'),false);assert.equal(map.get('2').status,'injured');assert.equal(map.get('3').status,'suspended')});
+test('older probables do not override the newer absence report',()=>{const map=new Map([['1',{status:'suspended'}]]);reconcile(map,{source_date:'2027-01-03',source_time:'10:31'},{sourceUpdated:'2 gennaio 2027, ore 10:54',rows:[{id:'1',status:'titolare'}]});assert.equal(map.get('1').status,'suspended')});
